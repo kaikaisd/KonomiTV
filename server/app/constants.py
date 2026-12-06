@@ -57,7 +57,14 @@ LOGS_DIR = BASE_DIR / 'logs'
 LOGS_ARCHIVES_DIR = LOGS_DIR / 'archives'
 ## サーバーログのアーカイブの保持期限 (日数)
 ## 30 日を超えたアーカイブログを自動削除する
+## 前日より前のアーカイブは gzip 圧縮して保持する (app.utils.LogRotation.CleanupOldArchiveLogs() を参照)
 SERVER_LOG_ARCHIVE_RETENTION_DAYS: int | None = 30
+## アクセスログのアーカイブの保持期限 (日数)
+## アクセスログは HLS セグメントの取得ごとに 1 行記録されサイズが大きくなりやすいため、サーバーログより短く 7 日とする
+ACCESS_LOG_ARCHIVE_RETENTION_DAYS: int | None = 7
+## エンコーダーログ (デバッグ用設定 debug_encoder 有効時に作成される) の保持期限 (日数)
+## 最終更新から 7 日を超えたエンコーダーログを起動時に自動削除する
+ENCODER_LOG_RETENTION_DAYS: int | None = 7
 ## KonomiTV のサーバーログのパス
 KONOMITV_SERVER_LOG_PATH = LOGS_DIR / 'KonomiTV-Server.log'
 ## KonomiTV のアクセスログのパス
@@ -178,12 +185,14 @@ LOGGING_CONFIG: dict[str, Any] = {
             'class': 'logging.StreamHandler',
             'stream': 'ext://sys.stdout',
         },
+        # アクセスログは起動時に削除されるが、長期間稼働し続けると際限なく肥大化するため、
+        # サーバーログと同じく日次でアーカイブへローテーションし、保持期限を過ぎたものを削除する
         'access_file': {
             'formatter': 'access_file',
-            'class': 'logging.FileHandler',
+            'class': 'app.utils.LogRotation.DailyRotatingFileHandler',
             'filename': KONOMITV_ACCESS_LOG_PATH,
-            'mode': 'a',
             'encoding': 'utf-8',
+            'retention_days': ACCESS_LOG_ARCHIVE_RETENTION_DAYS,
         },
     },
     'loggers': {

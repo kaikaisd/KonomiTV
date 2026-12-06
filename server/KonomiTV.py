@@ -29,6 +29,7 @@ from uvicorn.supervisors.watchfilesreload import WatchFilesReload
 
 from app.config import LoadConfig
 from app.constants import (
+    ACCESS_LOG_ARCHIVE_RETENTION_DAYS,
     AKEBI_LOG_PATH,
     BASE_DIR,
     DATABASE_CONFIG,
@@ -38,7 +39,11 @@ from app.constants import (
     RESTART_REQUIRED_LOCK_PATH,
     VERSION,
 )
-from app.utils.LogRotation import SplitServerLogByDate
+from app.utils.LogRotation import (
+    CleanupOldArchiveLogs,
+    CleanupOldEncoderLogs,
+    SplitServerLogByDate,
+)
 
 
 # passlib が送出する bcrypt のバージョン差異による警告を無視
@@ -71,6 +76,13 @@ def main(
     # サーバーログに過去日付のエントリが含まれている場合、日付別アーカイブに分割する
     ## DailyRotatingFileHandler がファイルを開く前に分割を完了させるために、ロガーの初期化前に実行する必要がある
     SplitServerLogByDate()
+
+    # アクセスログのアーカイブの圧縮・期限切れ削除と、古いエンコーダーログの削除を行う
+    ## サーバーログのアーカイブは SplitServerLogByDate() の最後でクリーンアップ済み
+    ## 稼働中は日次ローテーションのたびに DailyRotatingFileHandler がクリーンアップするが、
+    ## 停止していた期間の分はここで整理しておく
+    CleanupOldArchiveLogs(ACCESS_LOG_ARCHIVE_RETENTION_DAYS, KONOMITV_ACCESS_LOG_PATH)
+    CleanupOldEncoderLogs()
 
     # もし何らかの理由でロックファイルが残っていた場合は削除する
     if RESTART_REQUIRED_LOCK_PATH.exists():

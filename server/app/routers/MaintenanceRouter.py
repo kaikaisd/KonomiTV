@@ -124,7 +124,9 @@ def LogStreamAPI(
         ## UTF-8 としてデコードできないバイト列が含まれることがある
         ## その場合でもログストリームの配信を継続できるよう、errors='replace' でデコード不能なバイトは
         ## 置換文字 (U+FFFD) に置き換えて読み取る
-        with open(log_path, encoding='utf-8', errors='replace') as f:
+        ## ローテーション時にファイルを開き直すため with 文は使わず、finally で最後に開いていたファイルを確実に閉じる
+        f = open(log_path, encoding='utf-8', errors='replace')
+        try:
             # 初回接続時に全ての行を送信
             all_lines = [line.rstrip('\n') for line in f.readlines() if line.strip()]  # 空行は除外
             yield {
@@ -137,6 +139,19 @@ def LogStreamAPI(
 
             # 継続的に新しい行を監視
             while True:
+                # 日次ローテーションでログファイルがアーカイブへ移動された場合は、新しいログファイルを開き直して先頭から追従する
+                ## 開いたままのファイルはアーカイブ側を指し続けるため、パス上のファイルと開いているファイルが別物になったかで検出する
+                ## (Windows でも os.stat() / os.fstat() の st_ino は NTFS のファイルインデックスを返すため比較できる)
+                try:
+                    is_rotated = os.stat(log_path).st_ino != os.fstat(f.fileno()).st_ino
+                except OSError:
+                    # ローテーション直後でまだ新しいログファイルが作られていない場合は、次の周回で再確認する
+                    is_rotated = False
+                if is_rotated is True:
+                    f.close()
+                    f = open(log_path, encoding='utf-8', errors='replace')
+                    current_position = 0
+
                 # ファイルが更新されたかチェック
                 f.seek(0, os.SEEK_END)
                 if f.tell() > current_position:
@@ -157,6 +172,8 @@ def LogStreamAPI(
 
                 # 少し待機
                 time.sleep(0.5)
+        finally:
+            f.close()
 
     # EventSourceResponse でイベントストリームを配信する
     return EventSourceResponse(generator())

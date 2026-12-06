@@ -1,5 +1,7 @@
+import gzip
 import io
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -13,8 +15,10 @@ from typing import Literal, TextIO
 from tortoise import timezone
 
 from app.constants import (
+    ENCODER_LOG_RETENTION_DAYS,
     KONOMITV_SERVER_LOG_PATH,
     LOGS_ARCHIVES_DIR,
+    LOGS_DIR,
     SERVER_LOG_ARCHIVE_RETENTION_DAYS,
 )
 
@@ -23,10 +27,27 @@ from app.constants import (
 # ログフォーマット例: [2025/12/17 16:33:58.880] INFO: Message
 LOG_DATE_PATTERN = re.compile(r'^\[(\d{4}/\d{2}/\d{2}) \d{2}:\d{2}:\d{2}\.\d{3}\]')
 
-# アーカイブファイル名から日付キー (YYYYMMDD) を抽出するための正規表現
-ARCHIVE_FILE_PATTERN = re.compile(
-    rf'^{re.escape(KONOMITV_SERVER_LOG_PATH.stem)}\.(\d{{8}}){re.escape(KONOMITV_SERVER_LOG_PATH.suffix)}$',
-)
+# gzip 圧縮済みアーカイブに付与する拡張子
+## 例: KonomiTV-Server.20260212.log -> KonomiTV-Server.20260212.log.gz
+ARCHIVE_COMPRESSED_SUFFIX = '.gz'
+
+
+def GetArchiveFilePattern(log_path: Path) -> re.Pattern[str]:
+    """
+    アーカイブファイル名から日付キー (YYYYMMDD) と圧縮の有無を抽出するための正規表現を生成する。
+
+    Args:
+        log_path (Path): ローテーション元のログファイルのパス (例: logs/KonomiTV-Server.log)
+
+    Returns:
+        re.Pattern[str]: 1 番目のグループに日付キー、2 番目のグループに圧縮拡張子 (未圧縮なら None) を持つ正規表現
+    """
+
+    # サーバーログ・アクセスログなど、ログごとに異なるファイル名のアーカイブを同じ archives ディレクトリに置くため、
+    # ログファイル名ごとに正規表現を生成して、他のログのアーカイブを誤って処理しないようにする
+    return re.compile(
+        rf'^{re.escape(log_path.stem)}\.(\d{{8}}){re.escape(log_path.suffix)}({re.escape(ARCHIVE_COMPRESSED_SUFFIX)})?$',
+    )
 
 
 class DailyRotatingFileHandler(TimedRotatingFileHandler):
@@ -63,7 +84,12 @@ class DailyRotatingFileHandler(TimedRotatingFileHandler):
         self.suffix = '%Y%m%d'
 
         # ローテーション後の移動先を archives ディレクトリへ切り替える
+        ## サーバーログとアクセスログで同じハンドラーを使うため、アーカイブ名はログファイル自身の名前から決める
         self.namer = self._namer
+
+        # アーカイブのファイル名やクリーンアップ対象の判定に使う、ローテーション元のログファイルのパス
+        ## _namer() / doRollover() から参照される
+        self.log_path = Path(self.baseFilename)
 
         # 後続の cleanup で使用する保持日数を保持しておく
         self.retention_days = retention_days
@@ -90,8 +116,7 @@ class DailyRotatingFileHandler(TimedRotatingFileHandler):
             pass
         return stream
 
-    @staticmethod
-    def _namer(default_name: str) -> str:
+    def _namer(self, default_name: str) -> str:
         """
         ローテーション後のファイル名を archives ディレクトリ配下に変換する。
 
@@ -103,7 +128,7 @@ class DailyRotatingFileHandler(TimedRotatingFileHandler):
         """
 
         date_suffix = default_name.rsplit('.', 1)[1]
-        return str(GetArchiveFilePath(date_suffix))
+        return str(GetArchiveFilePath(date_suffix, self.log_path))
 
     def doRollover(self) -> None:
         """
@@ -147,7 +172,12 @@ class DailyRotatingFileHandler(TimedRotatingFileHandler):
         LOGS_ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
 
         # 既に同名アーカイブがある場合は上書きせず、重複ローテーションを避ける
-        if archive_path.exists() is False:
+        ## サーバーログには default_file / debug_file の 2 つのハンドラーが接続されており、
+        ## 先にローテーションしたハンドラーが作ったアーカイブを、後からローテーションするハンドラーが検出してスキップする
+        ## アーカイブが既に gzip 圧縮されている場合も「既にある」とみなす必要がある
+        ## (見落とすと、後のハンドラーがその日のログが書かれ始めた現在のログファイルを前日分として移動してしまう)
+        compressed_archive_path = archive_path.with_name(archive_path.name + ARCHIVE_COMPRESSED_SUFFIX)
+        if archive_path.exists() is False and compressed_archive_path.exists() is False:
             try:
                 self.rotate(self.baseFilename, archive_name)
             except OSError:
@@ -174,16 +204,17 @@ class DailyRotatingFileHandler(TimedRotatingFileHandler):
         except (NotImplementedError, OSError):
             pass
 
-        # ローテーション完了後に期限切れアーカイブを整理する
-        CleanupOldArchiveLogs(self.retention_days)
+        # ローテーション完了後に、古いアーカイブの圧縮と期限切れアーカイブの削除を行う
+        CleanupOldArchiveLogs(self.retention_days, self.log_path)
 
 
-def GetArchiveFilePath(date_key: str) -> Path:
+def GetArchiveFilePath(date_key: str, log_path: Path = KONOMITV_SERVER_LOG_PATH) -> Path:
     """
     日付キー (YYYYMMDD) からアーカイブファイルのパスを生成する。
 
     Args:
         date_key (str): 日付キー（例: '20260212'）
+        log_path (Path): ローテーション元のログファイルのパス (省略時はサーバーログ)
 
     Returns:
         Path: アーカイブファイルのパス（例: logs/archives/KonomiTV-Server.20260212.log）
@@ -191,33 +222,82 @@ def GetArchiveFilePath(date_key: str) -> Path:
 
     # アーカイブ命名規則を 1 箇所に集約して、生成と解析の不一致を防ぐ
     ## 例: KonomiTV-Server.log -> KonomiTV-Server.20260212.log
-    return LOGS_ARCHIVES_DIR / f'{KONOMITV_SERVER_LOG_PATH.stem}.{date_key}{KONOMITV_SERVER_LOG_PATH.suffix}'
+    return LOGS_ARCHIVES_DIR / f'{log_path.stem}.{date_key}{log_path.suffix}'
 
 
-def CleanupOldArchiveLogs(retention_days: int | None) -> None:
+def CompressArchiveLog(archive_path: Path) -> None:
     """
-    保存期間を超えたアーカイブログを削除する。
+    未圧縮のアーカイブログを gzip 圧縮し、元のファイルを削除する。
+
+    ログはテキストのため gzip で概ね 1/10 程度に縮み、長期間保持してもディスクを圧迫しにくくなる。
+    同じ日付の圧縮済みアーカイブが既にある場合は、gzip のマルチメンバー形式で末尾に追記する。
+    (gzip は複数のメンバーを連結したファイルを 1 つの連続したデータとして展開できる)
 
     Args:
-        retention_days (int | None): アーカイブ保持日数。None の場合は無期限保持。
+        archive_path (Path): 圧縮する未圧縮アーカイブのパス (例: logs/archives/KonomiTV-Server.20260212.log)
     """
 
-    # 保持日数が無効（未設定または 0 以下）の場合は、安全のため削除処理を行わない
-    if retention_days is None or retention_days < 1:
+    compressed_path = archive_path.with_name(archive_path.name + ARCHIVE_COMPRESSED_SUFFIX)
+
+    # 圧縮中の一時ファイル名に一旦リネームしてから圧縮する
+    ## Windows では他のハンドルが開いているファイルはリネームできないため、まだログが書き込まれうるファイルをここで検出してスキップできる
+    ## また、リネーム後は同じ日付の未圧縮アーカイブ (起動時のログ分割で追記されるもの) と取り違えることがない
+    working_path = archive_path.with_name(archive_path.name + '.compressing')
+    try:
+        archive_path.replace(working_path)
+    except OSError:
         return
 
-    # アーカイブディレクトリがまだ存在しない場合は、削除対象がないため即終了する
+    try:
+        # 既存の圧縮済みアーカイブがあれば末尾に gzip メンバーとして追記し、なければ新規作成する
+        with working_path.open('rb') as source_file, gzip.open(compressed_path, 'ab') as compressed_file:
+            shutil.copyfileobj(source_file, compressed_file)
+        working_path.unlink()
+    except OSError:
+        # 圧縮に失敗した場合は、次回のクリーンアップで再試行できるよう元のファイル名に戻す
+        try:
+            working_path.replace(archive_path)
+        except OSError:
+            pass
+        return
+
+    # Docker 上のサーバープロセスは root で実行されるため、一般ユーザー権限でも閲覧・削除できるよう権限を緩める
+    try:
+        compressed_path.chmod(0o666)
+    except (NotImplementedError, OSError):
+        pass
+
+
+def CleanupOldArchiveLogs(retention_days: int | None, log_path: Path = KONOMITV_SERVER_LOG_PATH) -> None:
+    """
+    古いアーカイブログを gzip 圧縮し、保存期間を超えたアーカイブログを削除する。
+
+    前日分のアーカイブは、まだ他のハンドラーがローテーション中である可能性と、
+    直近のログを手軽に閲覧できるようにするため、圧縮せずに残す。
+
+    Args:
+        retention_days (int | None): アーカイブ保持日数。None の場合は無期限保持 (圧縮のみ行う)。
+        log_path (Path): クリーンアップ対象のアーカイブのローテーション元のログファイルのパス (省略時はサーバーログ)
+    """
+
+    # アーカイブディレクトリがまだ存在しない場合は、対象がないため即終了する
     if LOGS_ARCHIVES_DIR.exists() is False:
         return
 
-    # JST 基準で削除閾値を算出する
+    # JST 基準で圧縮・削除の閾値を算出する
     ## 例: retention_days=30 の場合、30 日より前の日付ファイルのみ削除する
+    ## 前日より前の日付の未圧縮ファイルのみ圧縮する
     today_in_jst = timezone.now().date()
-    delete_before_date = today_in_jst - timedelta(days=retention_days)
+    compress_before_date = today_in_jst - timedelta(days=1)
+    # 保持日数が無効（未設定または 0 以下）の場合は、安全のため削除処理を行わない
+    delete_before_date = None
+    if retention_days is not None and retention_days >= 1:
+        delete_before_date = today_in_jst - timedelta(days=retention_days)
 
     # 命名規則に一致するアーカイブファイルのみを対象にクリーンアップする
-    for archive_path in LOGS_ARCHIVES_DIR.glob(f'{KONOMITV_SERVER_LOG_PATH.stem}.*{KONOMITV_SERVER_LOG_PATH.suffix}'):
-        match = ARCHIVE_FILE_PATTERN.match(archive_path.name)
+    archive_file_pattern = GetArchiveFilePattern(log_path)
+    for archive_path in sorted(LOGS_ARCHIVES_DIR.glob(f'{log_path.stem}.*')):
+        match = archive_file_pattern.match(archive_path.name)
 
         # 命名規則から外れるファイルは、他用途の可能性があるため触らない
         if match is None:
@@ -229,13 +309,48 @@ def CleanupOldArchiveLogs(retention_days: int | None) -> None:
             # 日付として解釈できないファイル名は安全のためスキップする
             continue
 
-        # 保存期間を超えたアーカイブのみ削除
-        if archive_date < delete_before_date:
+        # 保存期間を超えたアーカイブは、圧縮の有無にかかわらず削除する
+        if delete_before_date is not None and archive_date < delete_before_date:
             try:
                 archive_path.unlink()
             # パーミッション等で削除できない場合でも、他ファイルのクリーンアップは継続する
             except OSError:
-                continue
+                pass
+            continue
+
+        # 前日より前の未圧縮アーカイブは gzip 圧縮してサイズを削減する
+        is_compressed = match.group(2) is not None
+        if is_compressed is False and archive_date < compress_before_date:
+            CompressArchiveLog(archive_path)
+
+
+def CleanupOldEncoderLogs(retention_days: int | None = ENCODER_LOG_RETENTION_DAYS) -> None:
+    """
+    保存期間を超えたエンコーダーログ (KonomiTV-Encoder-*.log) を削除する。
+
+    エンコーダーログはデバッグ用設定 (debug_encoder) が有効な場合にライブストリームごとに作成され、
+    削除されないまま増え続けるため、最終更新日時が保持日数より古いものを削除する。
+
+    Args:
+        retention_days (int | None): 保持日数。None または 0 以下の場合は削除しない。
+    """
+
+    # 保持日数が無効な場合は、安全のため削除処理を行わない
+    if retention_days is None or retention_days < 1:
+        return
+
+    # ログディレクトリがまだ存在しない場合は、削除対象がないため即終了する
+    if LOGS_DIR.exists() is False:
+        return
+
+    delete_before_timestamp = time.time() - retention_days * 24 * 60 * 60
+    for encoder_log_path in LOGS_DIR.glob('KonomiTV-Encoder-*.log'):
+        try:
+            if encoder_log_path.stat().st_mtime < delete_before_timestamp:
+                encoder_log_path.unlink()
+        # パーミッション等で削除できない場合でも、他ファイルのクリーンアップは継続する
+        except OSError:
+            continue
 
 
 def SplitServerLogByDate() -> None:
@@ -368,7 +483,7 @@ def SplitServerLogByDate() -> None:
 
                     # 日付ごとのアーカイブファイルハンドルは初回アクセス時に遅延生成する
                     if archive_file is None:
-                        archive_file_path = GetArchiveFilePath(date_key)
+                        archive_file_path = GetArchiveFilePath(date_key, KONOMITV_SERVER_LOG_PATH)
                         LOGS_ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
                         archive_file = exit_stack.enter_context(archive_file_path.open('a', encoding='utf-8'))
                         archive_files[date_key] = archive_file
