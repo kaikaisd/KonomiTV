@@ -387,6 +387,23 @@
                 <Icon icon="fluent:book-arrow-clockwise-20-regular" height="20px" />
                 <span class="ml-2">バックグラウンド解析タスクを再実行</span>
             </v-btn>
+            <div class="settings__item">
+                <div class="settings__item-heading">録画ファイルを今すぐバックアップ</div>
+                <div class="settings__item-label">
+                    録画が完了した録画ファイルは、通常 {{server_settings.backup.check_interval_minutes}} 分ごとに config.yaml の backup.targets に設定したバックアップ先へ自動でアップロードされます。<br>
+                    このボタンを押すと、次回の定期実行を待たずに直ちにバックアップを開始します。アップロードに失敗した録画ファイルも再試行します。<br>
+                </div>
+                <div class="settings__item-label mt-1">
+                    アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。<br>
+                    <strong v-if="has_enabled_backup_targets === false">有効なバックアップ先が設定されていないため、現在は利用できません。</strong>
+                </div>
+            </div>
+            <v-btn class="settings__save-button mt-5" color="background-lighten-2" variant="flat"
+                :disabled="has_enabled_backup_targets === false" :loading="is_requesting_recording_backup"
+                @click="runRecordingBackup()">
+                <Icon icon="fluent:cloud-arrow-up-20-regular" height="20px" />
+                <span class="ml-2">今すぐバックアップ</span>
+            </v-btn>
         </div>
         <div class="settings__content" :class="{'settings__content--disabled': is_disabled}">
             <div class="settings__item">
@@ -423,7 +440,7 @@
 </template>
 <script lang="ts" setup>
 
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import AccountManageSettings from '@/components/Settings/AccountManageSettings.vue';
 import ServerLogDialog from '@/components/Settings/ServerLogDialog.vue';
@@ -558,6 +575,25 @@ async function runBatchScan() {
         Message.success(
             '録画フォルダの一括スキャンが完了しました。\n' +
             'すべての録画ファイルがデータベースに同期されているはずです。'
+        );
+    }
+}
+
+// 有効なバックアップ先 (config.yaml の backup.targets) が 1 つ以上あるか
+const has_enabled_backup_targets = computed(() => server_settings.value.backup.targets.some((target) => target.enabled === true));
+
+// 「今すぐバックアップ」のリクエスト中かどうか
+const is_requesting_recording_backup = ref(false);
+
+// 録画ファイルのバックアップを直ちに開始する関数
+async function runRecordingBackup() {
+    is_requesting_recording_backup.value = true;
+    const result = await Maintenance.runRecordingBackup();
+    is_requesting_recording_backup.value = false;
+    if (result === true) {
+        Message.success(
+            '録画ファイルのバックアップを開始しました。\n' +
+            'アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。'
         );
     }
 }
