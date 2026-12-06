@@ -945,6 +945,12 @@ class PlayerController {
                     drcsReplacement: true,
                     // 高解像度の字幕 Canvas を取得できるように
                     enableRawCanvas: true,
+                    // 字幕の表示タイミングを、ブラウザの TextTrack のキューではなく毎フレーム video 要素の再生位置から決める
+                    // mpeg2toh264 のソフトウェアデコードでは video 要素自体は何も再生せず (音声は AudioWorklet で再生される)、
+                    // 再生位置は mpeg2toh264 が返すため、video 要素のメディアクロックに従うブラウザのキューが進まず字幕が表示されない
+                    // mpegts.js / hls.js で再生する場合も、表示タイミングの決め方が変わるだけで同じように表示される
+                    useHighResTextTrack: true,
+                    useHighResTimeupdate: true,
                     // 縁取りに strokeText API を利用
                     useStroke: true,
                     // Unicode 領域の代わりに私用面の領域を利用 (Windows TV 系フォントのみ)
