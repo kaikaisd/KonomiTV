@@ -582,7 +582,10 @@ class PlayerController {
                             // 1080p-60fps のみ、見栄えの観点から表示上 "1080p (60fps)" と表示する
                             name: quality_name === '1080p-60fps' ? '1080p (60fps)' : quality_name,
                             type: 'hls',
-                            url: `${streaming_api_base_url}/${build_api_quality(quality_name)}/playlist?session_id=${session_id}`,
+                            // 追っかけ再生時は recording=1 を付与し、CustomBufferController にプレイリスト末尾での manifest 再読み込みを行わせる
+                            // (サーバー側はこのクエリを参照しないため、プレイリストやセグメントの内容には影響しない)
+                            url: `${streaming_api_base_url}/${build_api_quality(quality_name)}/playlist?session_id=${session_id}` +
+                                `${is_recording_chase_playback === true ? '&recording=1' : ''}`,
                         });
                     }
                     // 録画ファイルのコンテナ・コーデック非対応などでオリジナル画質での再生ができない場合、

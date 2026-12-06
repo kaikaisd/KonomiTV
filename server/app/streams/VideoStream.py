@@ -103,6 +103,11 @@ class VideoStream:
     ## 末尾 PCR まで読めても HLS セグメントとして安定して配れる保証はないため、余裕を持たせる
     RECORDING_PLAYLIST_EDGE_BUFFER_SEGMENTS: ClassVar[int] = 2
 
+    # 追っかけ再生時のオンデマンド探索で許容するキーフレームの最大古さ (HLS セグメント数)
+    ## 書き込み中の録画ファイル末尾付近では、PCR 二分探索による位置の推定ズレが大きくなりやすいため、
+    ## 録画済みファイル (1 セグメント分) より広い範囲のキーフレームを許容して再生を継続させる
+    RECORDING_KEYFRAME_MAX_AGE_SEGMENTS: ClassVar[int] = 5
+
     # 録画視聴セッションのインスタンスが入る、セッション ID をキーとした辞書
     # この辞書に録画視聴セッションに関する全てのデータが格納されている
     __instances: ClassVar[dict[str, VideoStream]] = {}
@@ -510,6 +515,19 @@ class VideoStream:
         return max(recording_playlist_duration_seconds - recording_playlist_edge_buffer_seconds, 0.001)
 
 
+    async def __refreshRecordingSegments(self) -> None:
+        """
+        録画中ファイルの現時点の読み取り可能範囲に合わせて、HLS 仮想セグメントを伸ばす
+        プレイリストの再取得より先に、伸びた範囲のセグメントが要求された場合に getSegment() から呼ばれる
+        """
+
+        # 録画済みファイルはセグメント数が確定しているため、伸ばす必要はない
+        if self.recorded_program.recorded_video.status != 'Recording':
+            return
+        playlist_duration_seconds = await self.__getPlaylistDuration()
+        self.__ensureVirtualSegments(playlist_duration_seconds, is_recording = True)
+
+
     async def getVirtualPlaylist(self, cache_key: str | None = None) -> str:
         """
         仮想 HLS M3U8 プレイリストを取得する
@@ -620,14 +638,31 @@ class VideoStream:
                         self._ts_stream_info,
                     )
 
-                source_position = await asyncio.to_thread(
-                    TSKeyFrameSeeker.seek,
-                    file_path,
-                    self._ts_stream_info,
-                    segment.playlist_start_seconds,
-                    self._ts_source_base_dts,
-                    round(self._segment_duration_seconds * ts.HZ),
-                )
+                # 録画中は書き込み中の末尾付近での推定ズレに備え、より古いキーフレームまで許容する
+                is_recording = recorded_video.status == 'Recording'
+                max_keyframe_age_segments = self.RECORDING_KEYFRAME_MAX_AGE_SEGMENTS if is_recording is True else 1
+                try:
+                    source_position = await asyncio.to_thread(
+                        TSKeyFrameSeeker.seek,
+                        file_path,
+                        self._ts_stream_info,
+                        segment.playlist_start_seconds,
+                        self._ts_source_base_dts,
+                        round(self._segment_duration_seconds * max_keyframe_age_segments * ts.HZ),
+                    )
+                except RuntimeError as ex:
+                    # 録画中はファイル末尾付近の GOP がまだ書き込まれていないだけの可能性があるため、
+                    # クライアントに再試行可能な失敗 (503) として伝える (hls.js は 5xx を再試行し、4xx は再試行しない)
+                    ## 録画済みファイルでは同じリクエストを繰り返しても改善しないため、セグメント生成不能として 422 にする
+                    logging.warning(
+                        f'{self.log_prefix}[Segment {segment_sequence}] '
+                        f'Failed to resolve TS keyframe near requested time.',
+                        exc_info=ex,
+                    )
+                    raise HTTPException(
+                        status_code = status.HTTP_503_SERVICE_UNAVAILABLE if is_recording is True else status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail = 'Keyframe was not found near requested time',
+                    ) from ex
                 segment.source_file_position = source_position.source_file_position
                 segment.source_start_dts = source_position.source_start_dts
 
@@ -854,8 +889,21 @@ class VideoStream:
             return None
 
         # セグメントのシーケンス番号が不正な場合は None を返す
-        if segment_sequence < 0 or segment_sequence >= len(self._segments):
+        if segment_sequence < 0:
             return None
+        if segment_sequence >= len(self._segments):
+            # 録画中は、プレイリストの再取得より先に伸びた範囲のセグメントが要求されることがあるため、
+            # 現時点の読み取り可能範囲までセグメントを伸ばしてから再確認する
+            if self.recorded_program.recorded_video.status == 'Recording':
+                await self.__refreshRecordingSegments()
+                # まだ読み取り可能範囲に達していない場合は、再試行可能な失敗 (503) としてクライアントに伝える
+                if segment_sequence >= len(self._segments):
+                    raise HTTPException(
+                        status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail = 'Segment is not ready yet',
+                    )
+            else:
+                return None
 
         # シーケンス番号に対応する HLS セグメントを取得する
         segment = self._segments[segment_sequence]
