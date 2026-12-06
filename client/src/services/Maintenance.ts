@@ -146,6 +146,37 @@ class Maintenance {
 
 
     /**
+     * 次回の定期実行を待たずに、録画ファイルのバックアップを直ちに実行させる
+     * (アップロードに失敗した録画ファイルも再試行の対象に含める)
+     * サーバー側では実行を要求するだけで、アップロードの完了は待たない
+     * @returns バックアップの実行を要求できた場合は true、失敗した場合は false
+     */
+    static async runRecordingBackup(): Promise<boolean> {
+
+        // API リクエストを実行
+        const response = await APIClient.post('/maintenance/recording-backups/run');
+
+        // エラー処理
+        if (response.type === 'error') {
+            switch (response.data.detail) {
+                case 'No backup targets are enabled':
+                    APIClient.showGenericError(response, '有効なバックアップ先がありません。config.yaml の backup.targets を設定してください。');
+                    break;
+                case 'Recording backup task is not running':
+                    APIClient.showGenericError(response, 'バックアップタスクが起動していません。少し待ってから再度お試しください。');
+                    break;
+                default:
+                    APIClient.showGenericError(response, '録画ファイルのバックアップを開始できませんでした。');
+                    break;
+            }
+            return false;
+        }
+
+        return true;
+    }
+
+
+    /**
      * サーバーを再起動する
      */
     static async restartServer(): Promise<boolean> {

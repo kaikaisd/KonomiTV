@@ -456,3 +456,44 @@ async def RecordingBackupsRetryAPI(
     recording_backup_task = RecordingBackupTask.getInstance()
     if recording_backup_task is not None:
         recording_backup_task.requestRun()
+
+
+@router.post(
+    '/recording-backups/run',
+    summary = '録画ファイルの即時バックアップ API',
+    status_code = status.HTTP_204_NO_CONTENT,
+)
+async def RecordingBackupsRunAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    次回の定期実行 (config.yaml の backup.check_interval_minutes) を待たずに、録画ファイルのバックアップを直ちに実行させる。<br>
+    アップロードに失敗した録画ファイルも、再試行回数と待機時間をリセットして再試行の対象に含める。<br>
+    既にバックアップを実行中の場合は、実行中の処理が終わった直後にもう一度実行する。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    # 有効なバックアップ先が 1 つもない場合は、実行しても何もアップロードされないためエラーにする
+    if not any(target.enabled is True for target in Config().backup.targets):
+        logging.error('[MaintenanceRouter][RecordingBackupsRunAPI] No backup targets are enabled.')
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'No backup targets are enabled',
+        )
+
+    # バックアップタスクが起動していない場合 (サーバーの起動直後・終了処理中など) は実行できない
+    recording_backup_task = RecordingBackupTask.getInstance()
+    if recording_backup_task is None:
+        logging.error('[MaintenanceRouter][RecordingBackupsRunAPI] Recording backup task is not running.')
+        raise HTTPException(
+            status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail = 'Recording backup task is not running',
+        )
+
+    # 「今すぐバックアップ」なので、失敗したアップロードも待機時間を待たずに再試行させる
+    reset_count = await RecordingBackup.filter(status='Failed').update(attempt_count=0, next_retry_at=None)
+    logging.info(
+        f'[MaintenanceRouter][RecordingBackupsRunAPI] Recording backup was requested. '
+        f'[is_running: {recording_backup_task.is_running}, reset_failed: {reset_count}]'
+    )
+    recording_backup_task.requestRun()

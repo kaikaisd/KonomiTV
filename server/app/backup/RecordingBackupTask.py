@@ -103,6 +103,18 @@ class RecordingBackupTask:
         return cls._instance
 
 
+    @property
+    def is_running(self) -> bool:
+        """
+        バックアップの確認・アップロードを実行中かどうか。
+
+        Returns:
+            bool: 実行中であれば True
+        """
+
+        return self._run_lock.locked()
+
+
     def requestRun(self) -> None:
         """
         次回の定期実行を待たずに、バックアップの確認を行うよう要求する。
@@ -117,8 +129,16 @@ class RecordingBackupTask:
         """
 
         # サーバー起動直後は録画フォルダのスキャンなどで負荷が高いため、少し待ってから開始する
-        await asyncio.sleep(60)
+        ## この間に requestRun() で要求された場合は、待機を打ち切ってすぐに開始する
+        try:
+            await asyncio.wait_for(self._run_requested.wait(), timeout=60)
+        except TimeoutError:
+            pass
         while True:
+            # 実行を始める前に要求をクリアする
+            ## 実行中に requestRun() で要求された場合 (管理画面の「今すぐバックアップ」ボタンなど) は、
+            ## 要求が残ったままになるため、今回の実行が終わった直後にもう一度実行される
+            self._run_requested.clear()
             try:
                 await self.runOnce()
             except asyncio.CancelledError:
@@ -129,7 +149,6 @@ class RecordingBackupTask:
 
             # 次回の定期実行まで待つ (requestRun() が呼ばれた場合は待機を打ち切る)
             ## 間隔は config.yaml のホットリロードに追従するため、毎回読み直す
-            self._run_requested.clear()
             try:
                 await asyncio.wait_for(self._run_requested.wait(), timeout=Config().backup.check_interval_minutes * 60)
             except TimeoutError:

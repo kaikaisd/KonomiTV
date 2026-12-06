@@ -471,8 +471,11 @@ class ServerSettingsBackupTarget(BaseModel):
     # Nextcloud: Nextcloud / ownCloud のチャンクアップロード (v2) で分割してアップロードする
     #   Cloudflare 経由のリクエストは本文サイズの上限 (Free / Pro プランでは 100MB) があるため、
     #   Cloudflare を経由する場合は Nextcloud 方式でチャンクサイズを上限より小さくする必要がある
-    webdav_chunked_upload: Literal['None', 'Nextcloud'] = 'None'
-    # Nextcloud 方式のチャンクサイズ (MB)
+    # ContentRange: Content-Range 付きの PUT で一時ファイルに分割して書き足し、最後に MOVE で本来のファイル名に変更する
+    #   通信が途中で切れても、次回はサーバー上に残ったデータの続きからアップロードを再開できる
+    #   Synology DSM の WebDAV Server や Apache (mod_dav) など、Content-Range 付きの PUT に対応したサーバーで利用できる
+    webdav_chunked_upload: Literal['None', 'Nextcloud', 'ContentRange'] = 'None'
+    # Nextcloud / ContentRange 方式のチャンクサイズ (MB)
     webdav_chunk_size_mb: Annotated[int, Field(ge=5, le=4096)] = 50
 
     # ---------- S3 互換ストレージ ----------

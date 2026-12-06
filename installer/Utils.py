@@ -2,6 +2,7 @@
 import asyncio
 import datetime
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -534,6 +535,40 @@ def RemoveEmojiIfLegacyTerminal(text: str) -> str:
         return text
 
 
+def ConvertToRuamelValue(value: Any) -> Any:
+    """
+    Python のプリミティブ値を ruamel.yaml に適した型に変換する
+    server.app.config._convertToRuamelValue と同じ処理で、辞書は CommentedMap に、文字列は SingleQuotedScalarString に変換し、
+    それ以外の型 (int, float, bool, None) はそのまま返す
+
+    Args:
+        value (Any): 変換する値
+
+    Returns:
+        Any: ruamel.yaml に適した型に変換された値
+    """
+
+    if isinstance(value, dict):
+        # 辞書 (エンコードプロファイルなど) の場合は CommentedMap に変換し、各値も再帰的に変換する
+        ## 文字列に変換してしまうと、'{''name'': ...}' のような 1 つの文字列として保存されてしまう
+        commented_map = ruamel.yaml.CommentedMap()
+        for k, v in value.items():
+            commented_map[k] = ConvertToRuamelValue(v)
+        return commented_map
+    elif isinstance(value, list):
+        # リストの場合は CommentedSeq に変換し、各要素も再帰的に変換する
+        commented_seq = ruamel.yaml.CommentedSeq()
+        for item in value:
+            commented_seq.append(ConvertToRuamelValue(item))
+        return commented_seq
+    elif isinstance(value, str):
+        # 文字列の場合はシングルクォートで囲まれるように変換する
+        return ruamel.yaml.scalarstring.SingleQuotedScalarString(value)
+    else:
+        # int, float, bool, None などはそのまま返す
+        return value
+
+
 def SaveConfig(config_yaml_path: Path, config_dict: dict[str, dict[str, Any]]) -> None:
     """
     変更されたサーバー設定データを、コメントやフォーマットを保持した形で config.yaml に書き込む
@@ -548,8 +583,18 @@ def SaveConfig(config_yaml_path: Path, config_dict: dict[str, dict[str, Any]]) -
     yaml = ruamel.yaml.YAML()
     yaml.default_flow_style = None  # None を使うと、スカラー以外のものはブロックスタイルになる
     yaml.preserve_quotes = True
-    yaml.width = 20
-    yaml.indent(mapping=4, sequence=4, offset=4)
+    # yaml.width を大きく設定して文字列値が自動折り返しされないようにする
+    # 小さい値だと filename_format などの長い文字列がシングルクォートスカラーとして複数行に折り返され、
+    # 読み戻し時に折り返し位置にスペースが挿入されて値が破損する
+    # recorded_folders などのフローシーケンスの整形は transform 関数側で行うため、width は無関係
+    yaml.width = 4096
+    # mapping=4: 辞書キーのインデント幅 (encoding: → output_directory: など)
+    # sequence=6: シーケンス要素のコンテンツインデント幅 (profiles: → name: のインデント量)
+    # offset=4: シーケンスのダッシュ "-" のオフセット (profiles: から "-" までのスペース数)
+    # sequence=offset=4 だと "- " の2文字分だけ後続キーのインデントが足りず、
+    # エンコードプロファイルの 2 つ目以降のキーが "- name:" の name とずれた位置に出力されてしまうため、
+    # サーバー側の SaveConfig() と同じく sequence=offset+2=6 とする
+    yaml.indent(mapping=4, sequence=6, offset=4)
     try:
         with open(config_yaml_path, encoding='utf-8') as file:
             config_raw = yaml.load(file)
@@ -567,14 +612,18 @@ def SaveConfig(config_yaml_path: Path, config_dict: dict[str, dict[str, Any]]) -
         for sub_key in config_dict[key]:
             if sub_key not in config_raw[key]:
                 continue
-            # 文字列のリストを更新する場合は clear() と extend() を使う
+            # リストを更新する場合は clear() と extend() を使う
+            # リストの各要素が辞書 (エンコードプロファイルなど) の場合は CommentedMap に変換し、
+            # 文字列の場合は SingleQuotedScalarString に変換する
             if type(config_dict[key][sub_key]) is list:
                 if type(config_raw[key][sub_key]) is ruamel.yaml.CommentedSeq:
                     config_raw[key][sub_key].clear()
                     for item in config_dict[key][sub_key]:
-                        config_raw[key][sub_key].append(ruamel.yaml.scalarstring.SingleQuotedScalarString(item))
+                        config_raw[key][sub_key].append(ConvertToRuamelValue(item))
                 else:
-                    config_raw[key][sub_key] = ruamel.yaml.CommentedSeq(config_dict[key][sub_key])
+                    config_raw[key][sub_key] = ruamel.yaml.CommentedSeq(
+                        [ConvertToRuamelValue(item) for item in config_dict[key][sub_key]]
+                    )
             # 文字列は明示的に SingleQuotedScalarString に変換する
             elif type(config_dict[key][sub_key]) is str:
                 config_raw[key][sub_key] = ruamel.yaml.scalarstring.SingleQuotedScalarString(config_dict[key][sub_key])
@@ -584,10 +633,20 @@ def SaveConfig(config_yaml_path: Path, config_dict: dict[str, dict[str, Any]]) -
     # None を null として出力するようにする
     yaml.Representer.add_representer(type(None), lambda self, data: self.represent_scalar('tag:yaml.org,2002:null', 'null'))  # type: ignore
 
-    # 配列の末尾の "']" を "',\n    ]" に変換する transform 関数を定義
+    # フロースタイルの文字列の配列を、1 要素ずつ改行して末尾カンマを付けた形に整形する transform 関数を定義
     # 基本的に recorded_folders 用 (ruamel.yaml がフロースタイルの改行などを保持できないための苦肉の策)
+    ## 例: "    recorded_folders: ['E:\\TV-Record', 'F:\\TV-Record']" →
+    ##     "    recorded_folders: [\n        'E:\\TV-Record',\n        'F:\\TV-Record',\n    ]"
+    ## yaml.width を大きくしたため、配列はすべての要素が 1 行に出力される前提で整形する
+    flow_sequence_pattern = re.compile(r"^( *)([A-Za-z0-9_]+): \[('.*')\]$", re.MULTILINE)
+    def FormatFlowSequence(match: re.Match[str]) -> str:
+        indent, key, items = match.group(1), match.group(2), match.group(3)
+        # シングルクォート文字列の区切り (', ') で要素に分割する
+        ## シングルクォートスカラー内のシングルクォートは '' とエスケープされるため、"', '" が値の途中に現れることはない
+        lines = [f"{indent}    {item}," for item in re.split(r"(?<=')\s*,\s*(?=')", items)]
+        return f'{indent}{key}: [\n' + '\n'.join(lines) + f'\n{indent}]'
     def transform(value: str) -> str:
-        return value.replace("']", "',\n    ]")
+        return flow_sequence_pattern.sub(FormatFlowSequence, value)
 
     with open(config_yaml_path, mode='w', encoding='utf-8') as file:
         yaml.dump(config_raw, file, transform=transform)

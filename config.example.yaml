@@ -235,6 +235,20 @@ backup:
     #       webdav_chunked_upload: 'None'
     #       webdav_chunk_size_mb: 50
     #
+    #     # Synology NAS (DSM の WebDAV Server パッケージ)
+    #     # 'ContentRange' を指定すると、録画ファイルをチャンクに分割して送り、通信が途中で切れても続きから再開します。
+    #     # 自宅外の NAS には、Tailscale などの VPN 経由で接続することをおすすめします。
+    #     - name: 'synology'
+    #       type: 'WebDAV'
+    #       remote_prefix: 'KonomiTV'
+    #       include_existing: false
+    #       # http://<NAS の IP アドレス>:5005/<共有フォルダ名>/ (HTTPS の場合は https://<ホスト名>:5006/<共有フォルダ名>/)
+    #       webdav_url: 'http://192.168.1.10:5005/KonomiTV-Backup/'
+    #       webdav_username: 'konomitv-backup'
+    #       webdav_password: ''
+    #       webdav_chunked_upload: 'ContentRange'
+    #       webdav_chunk_size_mb: 256
+    #
     #     # Cloudflare R2
     #     - name: 'r2'
     #       type: 'R2'

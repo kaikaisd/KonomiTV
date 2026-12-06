@@ -177,7 +177,7 @@ export interface IBackupTarget {
     cloudflare_access_client_id: string;
     cloudflare_access_client_secret: string;
     webdav_extra_headers: {[key: string]: string};
-    webdav_chunked_upload: 'None' | 'Nextcloud';
+    webdav_chunked_upload: 'None' | 'Nextcloud' | 'ContentRange';
     webdav_chunk_size_mb: number;
     s3_endpoint_url: string;
     s3_region: string;
