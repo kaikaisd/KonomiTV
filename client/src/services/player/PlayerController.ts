@@ -20,7 +20,9 @@ import LiveDataBroadcastingManager from '@/services/player/managers/LiveDataBroa
 import LiveEventManager from '@/services/player/managers/LiveEventManager';
 import MediaSessionManager from '@/services/player/managers/MediaSessionManager';
 import RecordedCMSkipManager from '@/services/player/managers/RecordedCMSkipManager';
+import TLVDataBroadcastingManager from '@/services/player/managers/TLVDataBroadcastingManager';
 import PlayerManager from '@/services/player/PlayerManager';
+import TLVPlaybackNotification from '@/services/player/TLVPlaybackNotification';
 import Videos, { type IJikkyoComments } from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -127,6 +129,10 @@ class PlayerController {
 
     // 破棄済みかどうか
     private destroyed = false;
+
+    // TLV (BS4K/BS8K) 再生時の再生障害・エラーを、DPlayer 左下の通知として表示するクラス
+    // 同じ破損区間やエラーを何度も通知しないよう、init() のたびに重複排除の状態をリセットする
+    private readonly tlv_playback_notification = new TLVPlaybackNotification();
 
     // ライブ再生開始時の一時ミュートを、保存済みミュートと区別するフラグ
     // 一時ミュートで発火した volumechange を、ユーザー操作として保存しないために使う
@@ -250,6 +256,7 @@ class PlayerController {
 
         // 破棄済みかどうかのフラグを下ろす
         this.destroyed = false;
+        this.tlv_playback_notification.reset();
         this.is_live_startup_temporary_muted = false;
         this.is_offline_fallback_in_progress = false;
 
@@ -582,7 +589,10 @@ class PlayerController {
                             // 1080p-60fps のみ、見栄えの観点から表示上 "1080p (60fps)" と表示する
                             name: quality_name === '1080p-60fps' ? '1080p (60fps)' : quality_name,
                             type: 'hls',
-                            url: `${streaming_api_base_url}/${build_api_quality(quality_name)}/playlist?session_id=${session_id}`,
+                            // 追っかけ再生時は recording=1 を付与し、CustomBufferController にプレイリスト末尾での manifest 再読み込みを行わせる
+                            // (サーバー側はこのクエリを参照しないため、プレイリストやセグメントの内容には影響しない)
+                            url: `${streaming_api_base_url}/${build_api_quality(quality_name)}/playlist?session_id=${session_id}` +
+                                `${is_recording_chase_playback === true ? '&recording=1' : ''}`,
                         });
                     }
                     // 録画ファイルのコンテナ・コーデック非対応などでオリジナル画質での再生ができない場合、
@@ -942,6 +952,12 @@ class PlayerController {
                     drcsReplacement: true,
                     // 高解像度の字幕 Canvas を取得できるように
                     enableRawCanvas: true,
+                    // 字幕の表示タイミングを、ブラウザの TextTrack のキューではなく毎フレーム video 要素の再生位置から決める
+                    // mpeg2toh264 のソフトウェアデコードでは video 要素自体は何も再生せず (音声は AudioWorklet で再生される)、
+                    // 再生位置は mpeg2toh264 が返すため、video 要素のメディアクロックに従うブラウザのキューが進まず字幕が表示されない
+                    // mpegts.js / hls.js で再生する場合も、表示タイミングの決め方が変わるだけで同じように表示される
+                    useHighResTextTrack: true,
+                    useHighResTimeupdate: true,
                     // 縁取りに strokeText API を利用
                     useStroke: true,
                     // Unicode 領域の代わりに私用面の領域を利用 (Windows TV 系フォントのみ)
@@ -990,6 +1006,19 @@ class PlayerController {
 
         // デバッグ用にプレイヤーインスタンスも window 直下に入れる
         (window as any).player = this.player;
+
+        // TLV (BS4K/BS8K) 再生時に、tlvdemux が検出した録画データ・放送ストリームの破損を通知する
+        // 再生を妨げない軽微な破損 (Warning) は通知せず、再生位置が変わる・ユーザーの操作が必要な破損 (Severe) だけを通知する
+        const tlv_dplayer_instance = this.player;
+        tlv_dplayer_instance.on('tlv_playback_damage', (damage: DPlayerType.TLVPlaybackDamage) => {
+            console.warn('[PlayerController] TLV playback damage:', damage);
+            this.tlv_playback_notification.notifyPlaybackDamage(tlv_dplayer_instance, damage, this.playback_mode === 'Live');
+        });
+        // TLV の再生を継続できない致命的なエラーを、原因とともに通知する
+        tlv_dplayer_instance.on('tlv_error', (error: unknown) => {
+            console.error('[PlayerController] TLV playback error:', error);
+            this.tlv_playback_notification.notifyError(tlv_dplayer_instance, error);
+        });
 
         // 録画中の追っかけ再生では、DPlayer に永続化された loop 設定も含めて強制的に無効化する
         // DPlayer は options.loop より LocalStorage の dplayer-loop を優先するため、ここで内部状態と UI を明示的に揃える
@@ -1283,7 +1312,10 @@ class PlayerController {
             this.player_managers = [
                 new LiveEventManager(this.player),
                 new LiveCommentManager(this.player),
-                new LiveDataBroadcastingManager(this.player),
+                // BS4K/BS8K (MMT/TLV) の放送では BML ではなく ARIB STD-B62 HTML5 のデータ放送が送出されるため、専用の PlayerManager を使う
+                this.player.quality?.type === 'tlv' ?
+                    new TLVDataBroadcastingManager(this.player, this.playback_mode) :
+                    new LiveDataBroadcastingManager(this.player),
                 new CaptureManager(this.player, this.playback_mode),
                 new DocumentPiPManager(this.player, this.playback_mode),
                 new KeyboardShortcutManager(this.player, this.playback_mode),
@@ -1292,6 +1324,8 @@ class PlayerController {
         } else {
             // ビデオ視聴時に設定する PlayerManager
             this.player_managers = [
+                // MMT/TLV の録画を TLV のまま再生する場合は、録画に含まれる ARIB STD-B62 HTML5 データ放送を表示する
+                ...(this.player.quality?.type === 'tlv' ? [new TLVDataBroadcastingManager(this.player, this.playback_mode)] : []),
                 new RecordedCMSkipManager(this.player),
                 new CaptureManager(this.player, this.playback_mode),
                 new DocumentPiPManager(this.player, this.playback_mode),

@@ -187,6 +187,18 @@
                     v-model="settingsStore.settings.video_auto_skip_cm">
                 </v-switch>
             </div>
+            <div class="settings__item">
+                <div class="settings__item-heading">録画番組リストの表示形式</div>
+                <div class="settings__item-label">
+                    録画番組やマイリスト・視聴履歴などの一覧の表示形式を設定します。デフォルトはリスト表示です。<br>
+                    [カード (4 × 3)] では、横 4 列・縦 3 行のカードで 1 ページに 12 件ずつ表示します。<br>
+                    一覧の右上にある切り替えボタンからも変更できます。この設定は端末ごとに保存されます。<br>
+                </div>
+                <v-select class="settings__item-form" color="primary" variant="outlined" hide-details
+                    :density="is_form_dense ? 'compact' : 'default'"
+                    :items="video_recorded_program_list_layout" v-model="settingsStore.settings.video_recorded_program_list_layout">
+                </v-select>
+            </div>
             <v-divider class="mt-6"></v-divider>
             <div class="settings__item">
                 <div class="settings__item-heading">設定をエクスポート</div>
@@ -338,6 +350,13 @@ export default defineComponent({
                 {title: 'シリーズタブ', value: 'Series'},
                 {title: 'コメントタブ', value: 'Comment'},
                 {title: 'Twitter タブ', value: 'Twitter'},
+            ],
+
+            // 録画番組リストの表示形式の選択肢
+            video_recorded_program_list_layout: [
+                {title: 'リスト', value: 'List'},
+                {title: 'カード (画面幅に合わせる)', value: 'Card'},
+                {title: 'カード (4 × 3)', value: 'Card4x3'},
             ],
 
             // 選択された設定データ (KonomiTV-Settings.json) が入る

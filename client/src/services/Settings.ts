@@ -55,6 +55,7 @@ export interface IClientSettings {
     video_panel_active_tab: 'RecordedProgram' | 'Series' | 'Comment' | 'Twitter';
     video_watched_history_max_count: number;
     video_auto_skip_cm: boolean;
+    // video_recorded_program_list_layout: 同期無効
     // tv_streaming_quality: 同期無効
     // tv_streaming_quality_cellular: 同期無効
     // tv_data_saver_mode: 同期無効
@@ -149,12 +150,41 @@ export interface IServerSettings {
     recording: {
         end_margin_seconds: number;
         filename_format: string;
+        record_caption: boolean;
+        record_data_broadcasting: boolean;
     };
     encoding: {
         output_directory: string;
         profiles: IEncodingProfile[];
         default_profile_name: string;
     };
+    backup: {
+        targets: IBackupTarget[];
+        check_interval_minutes: number;
+    };
+}
+
+/** 録画ファイルのバックアップ・同期先 1 件分の設定 (サーバー側の ServerSettingsBackupTarget と同じ順序) */
+export interface IBackupTarget {
+    name: string;
+    enabled: boolean;
+    type: 'WebDAV' | 'S3' | 'R2' | 'B2' | 'Glacier' | 'GCSArchive';
+    remote_prefix: string;
+    include_existing: boolean;
+    webdav_url: string;
+    webdav_username: string;
+    webdav_password: string;
+    cloudflare_access_client_id: string;
+    cloudflare_access_client_secret: string;
+    webdav_extra_headers: {[key: string]: string};
+    webdav_chunked_upload: 'None' | 'Nextcloud';
+    webdav_chunk_size_mb: number;
+    s3_endpoint_url: string;
+    s3_region: string;
+    s3_bucket: string;
+    s3_access_key_id: string;
+    s3_secret_access_key: string;
+    s3_storage_class: string;
 }
 
 /**
@@ -214,6 +244,8 @@ export const IServerSettingsDefault: IServerSettings = {
     recording: {
         end_margin_seconds: 5,
         filename_format: '',
+        record_caption: true,
+        record_data_broadcasting: true,
     },
     encoding: {
         output_directory: '',
@@ -229,6 +261,10 @@ export const IServerSettingsDefault: IServerSettings = {
             cm_video_bitrate: '',
         }],
         default_profile_name: 'デフォルト',
+    },
+    backup: {
+        targets: [],
+        check_interval_minutes: 10,
     },
 };
 

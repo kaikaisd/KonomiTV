@@ -29,6 +29,9 @@ export interface IRecordedVideo {
     video_resolution_width: number;
     video_resolution_height: number;
     has_video_stream_changes: boolean;
+    packet_drop_count: number | null;
+    packet_error_count: number | null;
+    packet_scramble_count: number | null;
     primary_audio_codec: 'AAC-LC';
     primary_audio_channel: 'Monaural' | 'Stereo' | '3ch' | '4ch' | '5ch' | '5.1ch' | '6.1ch' | '7.1ch' | '10.2ch' | '22.2ch';
     primary_audio_sampling_rate: number;
@@ -88,6 +91,9 @@ export const IRecordedVideoDefault: IRecordedVideo = {
     video_resolution_width: 1440,
     video_resolution_height: 1080,
     has_video_stream_changes: false,
+    packet_drop_count: null,
+    packet_error_count: null,
+    packet_scramble_count: null,
     primary_audio_codec: 'AAC-LC',
     primary_audio_channel: 'Stereo',
     primary_audio_sampling_rate: 48000,
@@ -187,6 +193,49 @@ export const isChasePlaybackProgram = (program: IRecordedProgram): boolean => {
     return end_time.valueOf() + CHASE_PLAYBACK_STALE_GRACE_MS >= dayjs().valueOf();
 };
 
+/**
+ * 録画時にドロップ・エラー・スクランブルが発生した録画番組かどうかを判定する
+ * 録画ファイルに対応する .err ファイルから読み取った値に基づき、不明 (.err ファイルなし) の場合は false を返す
+ * @param program 録画番組
+ * @returns ドロップ・エラー・スクランブルのいずれかが 1 以上なら true
+ */
+export const hasRecordingPacketErrors = (program: IRecordedProgram): boolean => {
+    const recorded_video = program.recorded_video;
+    return (recorded_video.packet_drop_count ?? 0) > 0 ||
+        (recorded_video.packet_error_count ?? 0) > 0 ||
+        (recorded_video.packet_scramble_count ?? 0) > 0;
+};
+
+/**
+ * 録画時のドロップ・エラー・スクランブルの件数を、警告表示用の文字列に整形する
+ * @param program 録画番組
+ * @returns 例: "ドロップ 12 件 / スクランブル 3 件" (いずれも 0 件または不明の項目は含めない)
+ */
+export const formatRecordingPacketErrors = (program: IRecordedProgram): string => {
+    const recorded_video = program.recorded_video;
+    const parts: string[] = [];
+    if ((recorded_video.packet_drop_count ?? 0) > 0) {
+        parts.push(`ドロップ ${recorded_video.packet_drop_count!.toLocaleString()} 件`);
+    }
+    if ((recorded_video.packet_error_count ?? 0) > 0) {
+        parts.push(`エラー ${recorded_video.packet_error_count!.toLocaleString()} 件`);
+    }
+    if ((recorded_video.packet_scramble_count ?? 0) > 0) {
+        parts.push(`スクランブル ${recorded_video.packet_scramble_count!.toLocaleString()} 件`);
+    }
+    return parts.join(' / ');
+};
+
+/**
+ * 録画番組リストの表示形式に応じた、1 ページあたりの録画番組の件数を返す
+ * 4 列 × 3 行のカードグリッド表示では、ちょうど画面を埋める 12 件ずつ表示する
+ * @param layout 録画番組リストの表示形式 (設定の video_recorded_program_list_layout)
+ * @returns 1 ページあたりの件数
+ */
+export const getRecordedProgramListPageSize = (layout: 'List' | 'Card' | 'Card4x3'): number => {
+    return layout === 'Card4x3' ? 12 : 30;
+};
+
 /** 1つの録画 TS ファイルに多重化されている、選択可能なチャンネル情報を表すインターフェース */
 export interface IRecordedVideoAvailableChannel {
     service_id: number;
@@ -248,11 +297,12 @@ class Videos {
      * @param channel_id チャンネル ID (指定時は同一チャンネルの録画番組に絞り込む)
      * @param genre ジャンル名 (指定時は指定されたジャンルを含む録画番組に絞り込む)
      * @param status 録画ファイルの状態 (指定時はその状態の録画番組のみを返す)
+     * @param page_size 1 ページあたりの件数 (null の場合はサーバーの既定値 30 件)
      * @returns 録画番組一覧情報 or 録画番組一覧情報の取得に失敗した場合は null
      */
     static async fetchVideos(order: 'desc' | 'asc' | 'ids' = 'desc', page: number = 1, ids: number[] | null = null,
         channel_id: string | null = null, genre: string | null = null,
-        status: IRecordedVideo['status'] | null = null): Promise<IRecordedPrograms | null> {
+        status: IRecordedVideo['status'] | null = null, page_size: number | null = null): Promise<IRecordedPrograms | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IRecordedPrograms>('/videos', {
@@ -263,6 +313,7 @@ class Videos {
                 channel_id,
                 genre,
                 status,
+                page_size,
             },
             // 録画番組の ID のリストを FastAPI が受け付ける &ids=1&ids=2&ids=3&... の形式にエンコードする
             // ref: https://github.com/axios/axios/issues/5058#issuecomment-1272107602
@@ -286,9 +337,11 @@ class Videos {
      * @param query 検索キーワード
      * @param order ソート順序 ('desc' or 'asc')
      * @param page ページ番号
+     * @param page_size 1 ページあたりの件数 (null の場合はサーバーの既定値 30 件)
      * @returns 検索結果の録画番組一覧情報 or 検索に失敗した場合は null
      */
-    static async searchVideos(query: string, order: 'desc' | 'asc' = 'desc', page: number = 1): Promise<IRecordedPrograms | null> {
+    static async searchVideos(query: string, order: 'desc' | 'asc' = 'desc', page: number = 1,
+        page_size: number | null = null): Promise<IRecordedPrograms | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IRecordedPrograms>('/videos/search', {
@@ -296,6 +349,7 @@ class Videos {
                 query,
                 order,
                 page,
+                page_size,
             },
         });
 

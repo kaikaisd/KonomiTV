@@ -36,7 +36,7 @@
 </template>
 <script lang="ts" setup>
 
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
@@ -44,8 +44,9 @@ import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import RecordedProgramList from '@/components/Videos/RecordedProgramList.vue';
-import { IRecordedProgram, SortOrder } from '@/services/Videos';
+import { getRecordedProgramListPageSize, IRecordedProgram, SortOrder } from '@/services/Videos';
 import Videos from '@/services/Videos';
+import useSettingsStore from '@/stores/SettingsStore';
 import useUserStore from '@/stores/UserStore';
 import Utils from '@/utils';
 
@@ -71,7 +72,7 @@ const sort_order = ref<'desc' | 'asc'>('desc');
 // 録画番組を検索
 const searchPrograms = async () => {
     is_searching.value = true;  // 検索開始時に検索中フラグを立てる
-    const result = await Videos.searchVideos(query.value, sort_order.value, current_page.value);
+    const result = await Videos.searchVideos(query.value, sort_order.value, current_page.value, page_size.value);
     if (result) {
         programs.value = result.recorded_programs;
         total_programs.value = result.total;
@@ -92,6 +93,23 @@ const updatePage = async (page: number) => {
         },
     });
 };
+
+// 設定
+const settingsStore = useSettingsStore();
+
+// 録画番組リストの表示形式 (4 列 × 3 行のカードグリッドなど) に応じた 1 ページあたりの件数
+const page_size = computed(() => getRecordedProgramListPageSize(settingsStore.settings.video_recorded_program_list_layout));
+
+// 表示形式が変わって 1 ページあたりの件数が変わったら、1 ページ目から取得し直す
+// (件数が変わるとページ番号の意味も変わるため、表示中のページ番号は維持しない)
+watch(page_size, async () => {
+    if (current_page.value !== 1) {
+        await updatePage(1);
+    } else {
+        is_loading.value = true;
+        await searchPrograms();
+    }
+});
 
 // 並び順を更新
 const updateSortOrder = async (order: 'desc' | 'asc') => {

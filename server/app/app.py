@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import logging
+from app.backup.RecordingBackupTask import RecordingBackupTask
 from app.config import Config, ConfigFileWatcher, LoadConfig
 from app.constants import (
     CLIENT_DIR,
@@ -157,8 +158,12 @@ def Root(file: str):
 
     # 存在しない静的ファイルが指定された場合
     else:
-        if file.startswith('api/') or file.startswith('local/'):
+        if (file.startswith('api/') or file.startswith('local/') or
+            file == 'data-broadcast' or file.startswith('data-broadcast/')):
             # サーバー側に存在しない API または Service Worker が提供する仮想 URL へ直接アクセスされた場合は 404 Not Found を返す
+            ## /data-broadcast/ は BS4K/BS8K の ARIB HTML5 データ放送用 VFS Worker の管理下にある仮想 URL
+            ## ここを index.html へ fallback させると、VFS Worker がリソースを解決できなかった際に
+            ## KonomiTV 本体がデータ放送 iframe 内で起動してしまう
             return JSONResponse({'detail': 'Not Found'}, status_code = status.HTTP_404_NOT_FOUND)
         else:
             # パスに api/ が前方一致で含まれていなければ、index.html を返す
@@ -231,9 +236,10 @@ config_file_watcher: ConfigFileWatcher | None = None
 recorded_scan_task: RecordedScanTask | None = None
 mirakurun_recording_task: MirakurunRecordingTask | None = None
 mirakurun_rule_match_task: MirakurunRuleMatchTask | None = None
+recording_backup_task: RecordingBackupTask | None = None
 @app.on_event('startup')
 async def Startup():
-    global config_file_watcher, recorded_scan_task, mirakurun_recording_task, mirakurun_rule_match_task
+    global config_file_watcher, recorded_scan_task, mirakurun_recording_task, mirakurun_rule_match_task, recording_backup_task
 
     # config.yaml のホットリロード監視タスクを開始
     config_file_watcher = ConfigFileWatcher()
@@ -273,6 +279,11 @@ async def Startup():
     # バッチエンコードキューマネージャーを起動する
     from app.encoding.EncodingQueueManager import EncodingQueueManager
     EncodingQueueManager.start()
+
+    # 録画ファイルのバックアップ・同期タスクを起動する
+    ## バックアップ先が設定されていない場合は、定期的に設定を確認するだけで何もしない (設定はホットリロードに追従する)
+    recording_backup_task = RecordingBackupTask()
+    await recording_backup_task.start()
 
 # サーバー設定で指定された時間 (デフォルト: 15分) ごとに1回、チャンネル情報と番組情報を更新する
 # チャンネル情報は頻繁に変わるわけではないけど、手動で再起動しなくても自動で変更が適用されてほしい
@@ -332,6 +343,12 @@ async def Shutdown():
     if recorded_scan_task is not None:
         await recorded_scan_task.stop()
         recorded_scan_task = None
+
+    # 録画ファイルのバックアップ・同期タスクを停止 (アップロード中であれば中断し、次回起動時に再試行する)
+    global recording_backup_task
+    if recording_backup_task is not None:
+        await recording_backup_task.stop()
+        recording_backup_task = None
 
     # Mirakurun 録画予約スケジューラーを停止 (起動していた場合のみ)
     if mirakurun_recording_task is not None:

@@ -87,6 +87,7 @@ class ClientSettings(BaseModel):
     video_panel_active_tab: Literal['RecordedProgram', 'Series', 'Comment', 'Twitter'] = 'RecordedProgram'
     video_watched_history_max_count: Annotated[int, PositiveInt] = 50
     video_auto_skip_cm: bool = False
+    # video_recorded_program_list_layout: 同期無効
     # tv_streaming_quality: 同期無効
     # tv_streaming_quality_cellular: 同期無効
     # tv_data_saver_mode: 同期無効
@@ -353,6 +354,9 @@ class _ServerSettingsTV(BaseModel):
 class _ServerSettingsVideo(BaseModel):
     recorded_folders: list[DirectoryPath] = []
     exclude_scan_paths: list[str] = []
+    # BS4K/BS8K (MMT/TLV) の録画ファイルでも CM 区間を解析するか
+    ## 4K 映像のデコードを伴い非常に高負荷なため、既定では無効にしている
+    enable_mmt_tlv_cm_analysis: bool = False
 
 class _ServerSettingsCapture(BaseModel):
     upload_folders: list[DirectoryPath] = []
@@ -381,6 +385,11 @@ class _ServerSettingsRecording(BaseModel):
     # 使用可能な変数: {TITLE} {YEAR} {MONTH} {DAY} {HOUR} {MIN} {SEC} {CHANNEL}
     # 空文字列の場合は {TITLE}_{YEAR}{MONTH}{DAY}_{HOUR}{MIN}{SEC}_{CHANNEL} 相当のデフォルト形式を使用する
     filename_format: str = ''
+    # 録画予約の「字幕データ」「データ放送」が「デフォルト設定を使う」のときに、それぞれ録画するかどうか
+    # false にすると、録画時に該当するストリームを取り除き PMT を書き換えて保存する (録画ファイルのサイズを削減できる)
+    # データ放送を取り除いた録画ファイルでは、録画番組の再生時にデータ放送を表示できなくなる
+    record_caption: bool = True
+    record_data_broadcasting: bool = True
 
 class _EncodingProfile(BaseModel):
     """
@@ -424,6 +433,92 @@ class _ServerSettingsEncoding(BaseModel):
     # デフォルトで使用するプロファイル名
     default_profile_name: str = 'デフォルト'
 
+class ServerSettingsBackupTarget(BaseModel):
+    """
+    録画ファイルのバックアップ・同期先 1 件分の設定。
+    type によって使う項目が異なり、WebDAV では webdav_*、それ以外 (S3 互換ストレージ) では s3_* を使う。
+    """
+    # バックアップ先の名前 (バックアップ状況の記録に使うため、バックアップ先ごとに一意にする)
+    name: str
+    # このバックアップ先へのバックアップを行うかどうか
+    enabled: bool = True
+    # バックアップ先の種類
+    # WebDAV: WebDAV サーバー (Cloudflare Access のサービストークン認証に対応)
+    # S3: Amazon S3 / R2: Cloudflare R2 / B2: Backblaze B2 / Glacier: Amazon S3 Glacier (ストレージクラス GLACIER)
+    # GCSArchive: Google Cloud Storage の Archive ストレージクラス (HMAC キーで S3 互換 API を利用)
+    type: Literal['WebDAV', 'S3', 'R2', 'B2', 'Glacier', 'GCSArchive']
+    # バックアップ先での保存先フォルダ (S3 互換ストレージではキーのプレフィックス)
+    # 録画フォルダからの相対パスを保ったまま、このフォルダの下に保存する
+    remote_prefix: str = ''
+    # このバックアップ先を追加する前からあった録画もバックアップするかどうか
+    # false の場合、バックアップ先を初めて有効にした時点以降に録画が完了したものだけをバックアップする
+    include_existing: bool = False
+
+    # ---------- WebDAV ----------
+    # WebDAV のフォルダの URL (例: https://dav.example.com/recordings/)
+    webdav_url: str = ''
+    # Basic 認証のユーザー名とパスワード (不要な場合は空文字列)
+    webdav_username: str = ''
+    webdav_password: str = ''
+    # Cloudflare Access のサービストークン (Client ID / Client Secret)
+    # Cloudflare Access で保護された WebDAV サーバーに、CF-Access-Client-Id / CF-Access-Client-Secret ヘッダーで認証する
+    cloudflare_access_client_id: str = ''
+    cloudflare_access_client_secret: str = ''
+    # すべてのリクエストに追加する任意の HTTP ヘッダー (例: {"Authorization": "Bearer xxxx"})
+    webdav_extra_headers: dict[str, str] = {}
+    # 大きなファイルを分割してアップロードする方式
+    # None: 1 回の PUT でアップロードする
+    # Nextcloud: Nextcloud / ownCloud のチャンクアップロード (v2) で分割してアップロードする
+    #   Cloudflare 経由のリクエストは本文サイズの上限 (Free / Pro プランでは 100MB) があるため、
+    #   Cloudflare を経由する場合は Nextcloud 方式でチャンクサイズを上限より小さくする必要がある
+    webdav_chunked_upload: Literal['None', 'Nextcloud'] = 'None'
+    # Nextcloud 方式のチャンクサイズ (MB)
+    webdav_chunk_size_mb: Annotated[int, Field(ge=5, le=4096)] = 50
+
+    # ---------- S3 互換ストレージ ----------
+    # エンドポイントの URL (空文字列の場合は type ごとの既定値を使う。R2 / B2 では必須)
+    # R2: https://<アカウント ID>.r2.cloudflarestorage.com / B2: https://s3.<リージョン>.backblazeb2.com
+    # GCSArchive: https://storage.googleapis.com (既定値)
+    s3_endpoint_url: str = ''
+    # リージョン (空文字列の場合は type ごとの既定値を使う。S3 / Glacier では必須)
+    s3_region: str = ''
+    # バケット名
+    s3_bucket: str = ''
+    # アクセスキー ID とシークレットアクセスキー (GCSArchive では HMAC キー)
+    s3_access_key_id: str = ''
+    s3_secret_access_key: str = ''
+    # ストレージクラス (空文字列の場合は type ごとの既定値を使う)
+    # Glacier の既定値は GLACIER、GCSArchive の既定値は ARCHIVE。それ以外はバケットの既定値に従う
+    # Glacier でさらに安価な DEEP_ARCHIVE を使う場合などに指定する
+    s3_storage_class: str = ''
+
+class _ServerSettingsBackup(BaseModel):
+    # 録画ファイルのバックアップ・同期先のリスト (空の場合はバックアップを行わない)
+    # 録画が完了した (メタデータ解析が終わった) 録画ファイルを、各バックアップ先へ 1 つずつ順にアップロードする
+    # バックアップ先からファイルを削除することはない
+    targets: list[ServerSettingsBackupTarget] = []
+    # バックアップが必要な録画ファイルを確認する間隔 (分)
+    check_interval_minutes: Annotated[int, Field(ge=1, le=1440)] = 10
+
+    @field_validator('targets')
+    @classmethod
+    def validate_unique_target_names(cls, targets: list[ServerSettingsBackupTarget]) -> list[ServerSettingsBackupTarget]:
+        """
+        バックアップ先の名前が重複していないことを確認する。
+        名前はバックアップ状況の記録に使うため、重複するとどのバックアップ先にアップロード済みかを判別できなくなる。
+
+        Args:
+            targets (list[ServerSettingsBackupTarget]): バックアップ先のリスト
+
+        Returns:
+            list[ServerSettingsBackupTarget]: バックアップ先のリスト (そのまま)
+        """
+        names = [target.name for target in targets]
+        duplicated_names = sorted({name for name in names if names.count(name) > 1})
+        if len(duplicated_names) > 0:
+            raise ValueError(f'backup.targets[].name must be unique. Duplicated: {", ".join(duplicated_names)}')
+        return targets
+
 class ServerSettings(BaseModel):
     general: _ServerSettingsGeneral = _ServerSettingsGeneral()
     server: _ServerSettingsServer = _ServerSettingsServer()
@@ -433,6 +528,7 @@ class ServerSettings(BaseModel):
     notification: _ServerSettingsNotification = _ServerSettingsNotification()
     recording: _ServerSettingsRecording = _ServerSettingsRecording()
     encoding: _ServerSettingsEncoding = _ServerSettingsEncoding()
+    backup: _ServerSettingsBackup = _ServerSettingsBackup()
 
 
 # サーバー設定データと読み込み・保存用の関数

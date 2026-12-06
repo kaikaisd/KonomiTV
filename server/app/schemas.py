@@ -160,6 +160,9 @@ class RecordedVideo(PydanticModel):
     video_resolution_width: int
     video_resolution_height: int
     has_video_stream_changes: bool = False
+    packet_drop_count: int | None = None
+    packet_error_count: int | None = None
+    packet_scramble_count: int | None = None
     primary_audio_codec: Literal['AAC-LC']
     primary_audio_channel: Literal['Monaural', 'Stereo', '3ch', '4ch', '5ch', '5.1ch', '6.1ch', '7.1ch', '10.2ch', '22.2ch']
     primary_audio_sampling_rate: int
@@ -1092,3 +1095,29 @@ class EncodingTaskUpdateRequest(BaseModel):
     priority: int | None = None
     # ステータス変更 (キャンセルのみ許可)
     status: Literal['Cancelled'] | None = None
+
+# ***** 録画ファイルのバックアップ・同期 *****
+
+class RecordingBackup(BaseModel):
+    """録画ファイルを 1 つのバックアップ先へアップロードした状況"""
+    id: int
+    # バックアップ先の名前 (config.yaml の backup.targets[].name)
+    target_name: str
+    # バックアップ元の録画ファイル (ローカルから削除済みの場合は None)
+    recorded_video_id: int | None
+    file_path: str
+    file_size: int
+    # バックアップ先でのファイルのパス (WebDAV の URL パス、または S3 のオブジェクトキー)
+    remote_path: str
+    status: Literal['Uploading', 'Completed', 'Failed']
+    attempt_count: int
+    error_message: str | None
+    next_retry_at: datetime | None
+    uploaded_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+class RecordingBackups(BaseModel):
+    """録画ファイルのアップロード状況の一覧"""
+    total: int
+    recording_backups: list[RecordingBackup]

@@ -4,6 +4,7 @@
         'watch-player--virtual-keyboard-display': playerStore.is_virtual_keyboard_display && Utils.hasActiveElementClass('dplayer-comment-input'),
         'watch-player--video': playback_mode === 'Video',
         'watch-player--pure-black': settingsStore.settings.use_pure_black_player_background,
+        'watch-player--data-broadcasting': playerStore.is_data_broadcasting_display,
     }">
         <div class="watch-player__background-wrapper">
             <div class="watch-player__background" :class="{
@@ -31,8 +32,9 @@
                 <Icon class="switch-button-icon" icon="fluent:ios-arrow-left-24-filled" width="32px" style="transform: rotate(90deg)" />
             </div>
             <div v-ripple class="switch-button switch-button-panel"
-                :class="{'switch-button-panel--open': playerStore.is_panel_display}"
-                @click="playerStore.is_panel_display = !playerStore.is_panel_display">
+                :class="{'switch-button-panel--open': playerStore.is_data_broadcasting_display ?
+                    playerStore.is_data_broadcasting_panel_display : playerStore.is_panel_display}"
+                @click="togglePanel">
                 <Icon class="switch-button-icon" icon="fluent:navigation-16-filled" width="32px" />
             </div>
             <div v-ripple class="switch-button switch-button-down"
@@ -65,6 +67,16 @@ const channelsStore = useChannelsStore();
 const playerStore = usePlayerStore();
 const settingsStore = useSettingsStore();
 
+// パネルの開閉ボタンがクリックされたとき
+const togglePanel = () => {
+    // データ放送中は通常のパネル設定を変更せず、今回のアプリケーション表示中だけ開閉状態を切り替える
+    if (playerStore.is_data_broadcasting_display) {
+        playerStore.is_data_broadcasting_panel_display = !playerStore.is_data_broadcasting_panel_display;
+        return;
+    }
+    playerStore.is_panel_display = !playerStore.is_panel_display;
+};
+
 // watch-player__dplayer-setting-cover がクリックされたとき、設定パネルを閉じる
 const handleSettingCoverClick = () => {
     const dplayer_mask = document.querySelector<HTMLDivElement>('.dplayer-mask');
@@ -82,14 +94,33 @@ const handleSettingCoverClick = () => {
     @include smartphone-vertical {
         overflow: visible !important;
     }
-    svg circle, svg path {
+    // ARIB STD-B62 字幕 (SVG) の色は放送側の指定を保つため、テーマ色での上書き対象から除外する
+    svg:not(.dplayer-aribb62-subtitle *) circle,
+    svg:not(.dplayer-aribb62-subtitle *) path {
         fill: rgb(var(--v-theme-text)) !important;
     }
     .dplayer-video-wrap {
         background: transparent !important;
+
+        // ARIB HTML5 の iframe / receiver 背景 / external video plane が共有する描画領域を、
+        // 右パネルの開閉やウインドウ比率にかかわらず親要素内へ 16:9 で contain する
+        &:has(> .dplayer-video-wrap-aspect > .dplayer-tlv-data-broadcast) {
+            container-type: size;
+
+            .dplayer-video-wrap-aspect {
+                width: min(100cqw, calc(100cqh * 16 / 9));
+                height: min(100cqh, calc(100cqw * 9 / 16));
+            }
+        }
+
         .dplayer-video-wrap-aspect {
             transition: opacity 0.2s cubic-bezier(0.4, 0.38, 0.49, 0.94);
             opacity: 1;
+        }
+        // ARIB STD-B62 字幕・文字スーパーは、receiver 背景 (z=0)・外部映像面 (z=1)・
+        // application canvas / HDR → SDR 変換 canvas (z=2) のすべてより手前に表示する
+        .dplayer-tlv-media-plane > .dplayer-aribb62-subtitle {
+            z-index: 3;
         }
         .dplayer-danmaku {
             max-width: 100%;
@@ -119,6 +150,10 @@ const handleSettingCoverClick = () => {
             // ローディング表示は自前でやるため不要
             display: none !important;
         }
+    }
+    // データ放送の外部 video plane より DPlayer 自身の情報パネルを常に手前に表示する
+    .dplayer-info-panel {
+        z-index: 3;
     }
     .dplayer-controller-mask {
         height: 82px !important;
@@ -541,6 +576,7 @@ _::-webkit-full-page-media, _:future, :root .dplayer-subtitle-icon[aria-label='�
         left: 0;
         width: 100%;
         height: 100%;
+        pointer-events: none;
 
         .watch-player__background {
             position: relative;
@@ -616,6 +652,26 @@ _::-webkit-full-page-media, _:future, :root .dplayer-subtitle-icon[aria-label='�
 
     .watch-player__dplayer {
         width: 100%;
+    }
+
+    // データ放送中は、BML / video / 字幕の内部レイヤー構成を崩さず、
+    // DPlayer 全体を外側の切局・パネルボタンより手前に置く
+    // 右パネルのリモコンは z-index: 20 のため、引き続き最前面に残る
+    &.watch-player--data-broadcasting .watch-player__dplayer {
+        position: relative;
+        z-index: 1;
+    }
+
+    // データ放送 iframe はリモコンキー入力専用で pointer-events: none のため、切局・パネル操作を含む
+    // プレイヤー側の操作ボタンは application canvas より前に置く
+    &.watch-player--data-broadcasting .watch-player__button {
+        z-index: 2;
+    }
+
+    // TLV の選局中は application canvas が先に生成されるため、通常の GR / BS / CS と同じ
+    // ローディング背景を一時的にその手前へ表示する (再生準備完了後は従来の背面へ戻る)
+    &.watch-player--loading.watch-player--data-broadcasting .watch-player__background-wrapper {
+        z-index: 2;
     }
 
     .watch-player__button {

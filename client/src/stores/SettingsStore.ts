@@ -92,6 +92,7 @@ export interface ILocalClientSettings extends IClientSettings {
     video_panel_active_tab: 'RecordedProgram' | 'Series' | 'Comment' | 'Twitter';
     video_watched_history_max_count: number;
     video_auto_skip_cm: boolean;
+    video_recorded_program_list_layout: 'List' | 'Card' | 'Card4x3';
     tv_streaming_quality: LiveStreamingQuality;
     tv_streaming_quality_cellular: LiveStreamingQuality;
     tv_data_saver_mode: boolean;
@@ -255,6 +256,11 @@ export const ILocalClientSettingsDefault: ILocalClientSettings = {
     video_watched_history_max_count: 50,
     // 録画番組の再生時に CM 区間を自動でスキップする (Default: オフ)
     video_auto_skip_cm: false,
+    // 録画番組リストの表示形式 (Default: リスト表示)
+    // List: リスト表示 / Card: 画面幅に合わせた列数のカードグリッド表示 (1 ページ 30 件)
+    // Card4x3: 4 列 × 3 行のカードグリッド表示 (1 ページ 12 件)
+    // 画面の大きさに応じて適した表示形式が異なるため、端末ごとに設定する (同期しない)
+    video_recorded_program_list_layout: 'List',
 
     // ***** 設定 → 画質 *****
 
@@ -414,6 +420,7 @@ export const SYNCABLE_SETTINGS_KEYS: (keyof IClientSettings)[] = [
     'video_panel_active_tab',
     'video_watched_history_max_count',
     'video_auto_skip_cm',
+    // video_recorded_program_list_layout: 同期無効
     // tv_streaming_quality: 同期無効
     // tv_streaming_quality_cellular: 同期無効
     // tv_data_saver_mode: 同期無効

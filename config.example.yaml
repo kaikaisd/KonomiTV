@@ -103,6 +103,11 @@ video:
     # 例えば、'E:\TV-Record\Temp' を指定すると、そのサブフォルダ以下の録画ファイルはスキャン対象から除外されます。
     exclude_scan_paths: []
 
+    # BS4K/BS8K (MMT/TLV) の録画ファイルでも CM 区間を解析するか
+    # 4K 映像のデコードを伴い非常に高負荷なため、既定では無効にしています。
+    # 有効にする場合は、libaribtlv を組み込んだ同梱の FFmpeg が必要です。
+    enable_mmt_tlv_cm_analysis: false
+
 # =============================== キャプチャの設定 ===============================
 capture:
 
@@ -159,6 +164,13 @@ recording:
     #   {CHANNEL} - チャンネル名 (不明な場合は空文字列)
     filename_format: '{YEAR}年{MONTH}月{DAY}日{HOUR}時{MIN}分{SEC}秒 - {TITLE}'
 
+    # 録画予約の「字幕データ」「データ放送」が「デフォルト設定を使う」のときに、それぞれ録画するかどうか
+    # false にすると、録画時に該当するストリームを取り除いて保存し、録画ファイルのサイズを削減できます。
+    # データ放送を録画しない場合、録画番組の再生時にデータ放送は表示されません。
+    # 録画予約ごとに「録画する」「録画しない」を個別に指定した場合は、そちらが優先されます。
+    record_caption: true
+    record_data_broadcasting: true
+
 # =============================== エンコードの設定 ===============================
 encoding:
 
@@ -185,3 +197,74 @@ encoding:
     # エンコードキュー追加時に使用するデフォルトプロファイル名
     # profiles 内に定義されたプロファイルの name と一致させてください。
     default_profile_name: 'デフォルト'
+
+# ========================= 録画ファイルのバックアップ・同期の設定 =========================
+# 録画が完了した録画ファイルを、WebDAV サーバーやクラウドストレージへ自動でアップロードします。
+# バックアップ先ごとにアップロード状況を記録し、失敗した場合は間隔を空けて自動で再試行します。
+# バックアップ先からファイルを削除することはありません (録画ファイルを削除しても、バックアップ先には残ります)。
+backup:
+
+    # バックアップが必要な録画ファイルを確認する間隔 (分)
+    check_interval_minutes: 10
+
+    # バックアップ先のリスト (空の場合はバックアップを行いません)
+    # 各バックアップ先の name は、アップロード状況の記録に使うため重複しないようにしてください。
+    targets: []
+
+    # ---------- 設定例 (使う場合は targets: [] を削除し、以下のコメントを外してください) ----------
+    # targets:
+    #
+    #     # WebDAV サーバー (Cloudflare Access で保護されている場合はサービストークンを設定)
+    #     - name: 'webdav'
+    #       type: 'WebDAV'
+    #       # 保存先フォルダ (録画フォルダからの相対パスを保ったまま、このフォルダの下に保存されます)
+    #       remote_prefix: 'KonomiTV'
+    #       # バックアップ先を追加する前からあった録画もバックアップするかどうか
+    #       # false の場合、バックアップ先を初めて有効にした時点以降に録画が完了したものだけをバックアップします。
+    #       include_existing: false
+    #       webdav_url: 'https://dav.example.com/recordings/'
+    #       webdav_username: ''
+    #       webdav_password: ''
+    #       # Cloudflare Access のサービストークン (Zero Trust ダッシュボードの Access → Service Auth で発行)
+    #       cloudflare_access_client_id: 'xxxxxxxx.access'
+    #       cloudflare_access_client_secret: 'xxxxxxxx'
+    #       # Cloudflare 経由のリクエストは本文サイズの上限 (Free / Pro プランでは 100MB) があるため、
+    #       # 数 GB ある録画ファイルを 1 回の PUT で送ると失敗します。
+    #       # Nextcloud / ownCloud であれば 'Nextcloud' を指定し、上限より小さいチャンクに分割してアップロードしてください。
+    #       # (この場合、webdav_url は https://.../remote.php/dav/files/ユーザー名/... の形式にする必要があります)
+    #       webdav_chunked_upload: 'None'
+    #       webdav_chunk_size_mb: 50
+    #
+    #     # Cloudflare R2
+    #     - name: 'r2'
+    #       type: 'R2'
+    #       s3_endpoint_url: 'https://<アカウント ID>.r2.cloudflarestorage.com'
+    #       s3_bucket: 'konomitv'
+    #       s3_access_key_id: ''
+    #       s3_secret_access_key: ''
+    #
+    #     # Backblaze B2 (S3 互換 API のエンドポイントを指定)
+    #     - name: 'b2'
+    #       type: 'B2'
+    #       s3_endpoint_url: 'https://s3.us-west-004.backblazeb2.com'
+    #       s3_bucket: 'konomitv'
+    #       s3_access_key_id: ''
+    #       s3_secret_access_key: ''
+    #
+    #     # Amazon S3 Glacier (ストレージクラス GLACIER で保存。より安価な DEEP_ARCHIVE も指定可能)
+    #     # Glacier に保存したファイルを取り出すには、事前に復元 (リストア) の操作が必要です。
+    #     - name: 'glacier'
+    #       type: 'Glacier'
+    #       s3_region: 'ap-northeast-1'
+    #       s3_bucket: 'konomitv-archive'
+    #       s3_access_key_id: ''
+    #       s3_secret_access_key: ''
+    #       s3_storage_class: ''
+    #
+    #     # Google Cloud Storage の Archive ストレージクラス
+    #     # Cloud Storage の設定 → 相互運用性 で発行した HMAC キーを指定します。
+    #     - name: 'gcs-archive'
+    #       type: 'GCSArchive'
+    #       s3_bucket: 'konomitv-archive'
+    #       s3_access_key_id: ''
+    #       s3_secret_access_key: ''

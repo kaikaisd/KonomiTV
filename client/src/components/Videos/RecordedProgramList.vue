@@ -24,6 +24,9 @@
                     <v-btn value="card" size="small" v-ftooltip="'カードグリッド表示'">
                         <Icon icon="fluent:grid-20-regular" width="18px" height="18px" />
                     </v-btn>
+                    <v-btn value="card4x3" size="small" v-ftooltip="'カードグリッド表示 (4 × 3)'">
+                        <Icon icon="fluent:table-20-regular" width="18px" height="18px" />
+                    </v-btn>
                 </v-btn-toggle>
                 <v-select v-if="!hideSort"
                     v-model="sort_order"
@@ -61,7 +64,8 @@
                 'recorded-program-list__grid--loading': isLoading || isSearching,
                 'recorded-program-list__grid--empty': displayTotal === 0 && showEmptyMessage,
                 'recorded-program-list__grid--searching': isSearching,
-                'recorded-program-list__grid--card': view_mode === 'card',
+                'recorded-program-list__grid--card': view_mode !== 'list',
+                'recorded-program-list__grid--card-4x3': view_mode === 'card4x3',
             }">
             <div class="recorded-program-list__empty"
                 :class="{
@@ -89,7 +93,7 @@
             <div class="recorded-program-list__grid-content">
                 <RecordedProgram v-for="program in displayPrograms" :key="program.id" :program="program"
                     :forMylist="forMylist" :forWatchedHistory="forWatchedHistory" :forSeries="forSeries" :seriesId="seriesId"
-                    :cardView="view_mode === 'card'" :forOffline="forOffline"
+                    :cardView="view_mode !== 'list'" :forOffline="forOffline"
                     :offlineVideo="offlineVideos?.find(video => video.video_id === program.id) ?? null"
                     :offlineDownloadJob="getOfflineDownloadJob(program.id)"
                     @deleted="handleProgramDeleted" @removedFromSeries="handleProgramRemovedFromSeries"
@@ -102,7 +106,7 @@
                 v-model="current_page"
                 active-color="primary"
                 density="comfortable"
-                :length="Math.ceil(displayTotal / 30)"
+                :length="Math.ceil(displayTotal / page_size)"
                 :total-visible="Utils.isSmartphoneVertical() ? 5 : 7"
                 @update:model-value="$emit('update:page', $event)">
             </v-pagination>
@@ -116,12 +120,14 @@ import { useRouter } from 'vue-router';
 
 import type { IOfflineDownloadJob, IOfflineVideo } from '@/services/OfflineVideos';
 
-// ビュー切り替えの設定キー (localStorage に保存して次回以降も維持する)
-const VIEW_MODE_STORAGE_KEY = 'recorded-program-list-view-mode';
-
 import RecordedProgram from '@/components/Videos/RecordedProgram.vue';
-import { type IRecordedProgram, MylistSortOrder, SortOrder } from '@/services/Videos';
+import { getRecordedProgramListPageSize, type IRecordedProgram, MylistSortOrder, SortOrder } from '@/services/Videos';
+import useSettingsStore from '@/stores/SettingsStore';
 import Utils from '@/utils';
+
+// 以前のバージョンで、リスト/カードグリッドの表示形式を localStorage に直接保存していたキー
+// 表示形式は SettingsStore の video_recorded_program_list_layout に移行したため、初回表示時に一度だけ引き継いで削除する
+const LEGACY_VIEW_MODE_STORAGE_KEY = 'recorded-program-list-view-mode';
 
 const router = useRouter();
 
@@ -193,10 +199,36 @@ const current_page = ref(props.page);
 // 並び順
 const sort_order = ref<SortOrder | MylistSortOrder>(props.sortOrder);
 
-// リスト/カードグリッド表示モード (localStorage で永続化)
-const saved_view_mode = localStorage.getItem(VIEW_MODE_STORAGE_KEY);
-const view_mode = ref<'list' | 'card'>(saved_view_mode === 'card' ? 'card' : 'list');
-watch(view_mode, (mode) => { localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode); });
+// 設定
+const settingsStore = useSettingsStore();
+
+// 以前のバージョンで localStorage に直接保存していたカードグリッド表示の設定を、SettingsStore へ一度だけ引き継ぐ
+// (ユーザー設定の永続化は SettingsStore に集約するルールのため、旧キーは引き継ぎ後に削除する)
+try {
+    if (localStorage.getItem(LEGACY_VIEW_MODE_STORAGE_KEY) === 'card' &&
+        settingsStore.settings.video_recorded_program_list_layout === 'List') {
+        settingsStore.settings.video_recorded_program_list_layout = 'Card';
+    }
+    localStorage.removeItem(LEGACY_VIEW_MODE_STORAGE_KEY);
+} catch {
+    // localStorage が使えない環境では引き継がない
+}
+
+// リスト/カードグリッド表示モード (SettingsStore の video_recorded_program_list_layout と相互に変換する)
+// v-btn-toggle の値は既存のボタンに合わせて小文字で扱う
+const view_mode = computed<'list' | 'card' | 'card4x3'>({
+    get: () => {
+        const layout = settingsStore.settings.video_recorded_program_list_layout;
+        return layout === 'Card4x3' ? 'card4x3' : layout === 'Card' ? 'card' : 'list';
+    },
+    set: (mode) => {
+        settingsStore.settings.video_recorded_program_list_layout = mode === 'card4x3' ? 'Card4x3' : mode === 'card' ? 'Card' : 'List';
+    },
+});
+
+// 1 ページあたりの件数 (4 列 × 3 行のカードグリッド表示では 12 件、それ以外は 30 件)
+// ページ数の計算に使う。実際の取得件数は、各ビューが同じ値を API に渡して揃えている
+const page_size = computed(() => getRecordedProgramListPageSize(settingsStore.settings.video_recorded_program_list_layout));
 
 // 内部で管理するプログラムリスト
 const displayPrograms = ref<IRecordedProgram[]>([...props.programs]);
@@ -465,6 +497,24 @@ const getOfflineDownloadJob = (videoID: number): IOfflineDownloadJob | null => {
 
                 &:not(:last-child) > .recorded-program__container {
                     border-bottom: none;
+                }
+            }
+        }
+
+        // 4 列 × 3 行のカードグリッドビュー：画面幅にかかわらず 4 列で表示する
+        // 1 ページの件数 (12 件) と合わせて、ちょうど 4 × 3 のマス目になる
+        &--card-4x3 {
+            .recorded-program-list__grid-content {
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                @include tablet-vertical {
+                    grid-template-columns: repeat(4, minmax(0, 1fr));
+                }
+                @include smartphone-horizontal {
+                    grid-template-columns: repeat(4, minmax(0, 1fr));
+                }
+                // 縦向きのスマートフォンでは 4 列だとカードが小さくなりすぎるため、2 列 × 6 行で表示する
+                @include smartphone-vertical {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
                 }
             }
         }

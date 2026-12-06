@@ -1,7 +1,10 @@
 <template>
-    <div class="remote-control-container" :class="{'remote-control-container--showing': modelValue}"
+    <div class="remote-control-container" :class="{
+            'remote-control-container--showing': modelValue,
+            'remote-control-container--data-broadcasting': dataBroadcasting,
+        }"
         @click="$emit('update:modelValue', false)">
-        <div class="remote-control elevation-6" @click.stop>
+        <div class="remote-control elevation-6" tabindex="0" @click.stop>
             <div v-ripple class="remote-control__close d-flex align-center rounded-circle cursor-pointer px-2 py-2"
                 @click="$emit('update:modelValue', false)">
                 <Icon icon="fluent:dismiss-12-filled" width="23px" height="23px" />
@@ -69,6 +72,12 @@ export default defineComponent({
         modelValue: {
             type: Boolean as PropType<boolean>,
             required: true,
+        },
+        // データ放送アプリケーション (ARIB HTML5) の表示中か
+        // 表示中は背景を暗くせず、リモコン操作の結果をそのまま確認できるようにする
+        dataBroadcasting: {
+            type: Boolean as PropType<boolean>,
+            default: false,
         }
     },
     emits: {
@@ -96,6 +105,9 @@ export default defineComponent({
     &--showing {
         opacity: 1;
         visibility: visible;
+    }
+    &--data-broadcasting {
+        background: transparent;
     }
 
     .remote-control {

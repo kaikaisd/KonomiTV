@@ -18,6 +18,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sse_starlette.sse import EventSourceResponse
 
 from app import logging, schemas
+from app.backup.RecordingBackupTask import RecordingBackupTask
 from app.config import Config
 from app.constants import (
     KONOMITV_ACCESS_LOG_PATH,
@@ -33,6 +34,7 @@ from app.models.Channel import Channel
 from app.models.Program import Program
 from app.models.RecordedProgram import RecordedProgram
 from app.models.RecordedVideo import RecordedVideo
+from app.models.RecordingBackup import RecordingBackup
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
 
@@ -124,7 +126,9 @@ def LogStreamAPI(
         ## UTF-8 としてデコードできないバイト列が含まれることがある
         ## その場合でもログストリームの配信を継続できるよう、errors='replace' でデコード不能なバイトは
         ## 置換文字 (U+FFFD) に置き換えて読み取る
-        with open(log_path, encoding='utf-8', errors='replace') as f:
+        ## ローテーション時にファイルを開き直すため with 文は使わず、finally で最後に開いていたファイルを確実に閉じる
+        f = open(log_path, encoding='utf-8', errors='replace')
+        try:
             # 初回接続時に全ての行を送信
             all_lines = [line.rstrip('\n') for line in f.readlines() if line.strip()]  # 空行は除外
             yield {
@@ -137,6 +141,19 @@ def LogStreamAPI(
 
             # 継続的に新しい行を監視
             while True:
+                # 日次ローテーションでログファイルがアーカイブへ移動された場合は、新しいログファイルを開き直して先頭から追従する
+                ## 開いたままのファイルはアーカイブ側を指し続けるため、パス上のファイルと開いているファイルが別物になったかで検出する
+                ## (Windows でも os.stat() / os.fstat() の st_ino は NTFS のファイルインデックスを返すため比較できる)
+                try:
+                    is_rotated = os.stat(log_path).st_ino != os.fstat(f.fileno()).st_ino
+                except OSError:
+                    # ローテーション直後でまだ新しいログファイルが作られていない場合は、次の周回で再確認する
+                    is_rotated = False
+                if is_rotated is True:
+                    f.close()
+                    f = open(log_path, encoding='utf-8', errors='replace')
+                    current_position = 0
+
                 # ファイルが更新されたかチェック
                 f.seek(0, os.SEEK_END)
                 if f.tell() > current_position:
@@ -157,6 +174,8 @@ def LogStreamAPI(
 
                 # 少し待機
                 time.sleep(0.5)
+        finally:
+            f.close()
 
     # EventSourceResponse でイベントストリームを配信する
     return EventSourceResponse(generator())
@@ -265,7 +284,12 @@ async def BackgroundAnalysisAPI():
                 # CM 区間情報が未解析の場合、タスクに追加
                 ## cm_sections が [] の時は「解析はしたが CM 区間がなかった/検出に失敗した」ことを表している
                 ## CM 区間解析はかなり計算コストが高い処理のため、一度解析に失敗した録画ファイルは再解析しない
-                if video_row['cm_sections'] is None:
+                ## MMT/TLV の CM 解析は非常に高負荷なので、明示的に有効化された環境だけで実行する
+                video_container_format = cast(CMContainerFormat, video_row['container_format'])
+                if video_row['cm_sections'] is None and CMSectionsDetector.shouldAnalyze(
+                    video_container_format,
+                    Config().video.enable_mmt_tlv_cm_analysis,
+                ):
                     # JLS 解析はサービス ID で対象ストリームを選ぶため、対応する録画番組を引く
                     db_recorded_program = await RecordedProgram.all() \
                         .select_related('recorded_video') \
@@ -273,7 +297,7 @@ async def BackgroundAnalysisAPI():
                     tasks.append(CMSectionsDetector(
                         file_path = anyio.Path(video_row['file_path']),
                         duration_sec = video_row['duration'],
-                        container_format = cast(CMContainerFormat, video_row['container_format']),
+                        container_format = video_container_format,
                         service_id = db_recorded_program.service_id if db_recorded_program is not None else None,
                     ).detectAndSave())
 
@@ -387,3 +411,48 @@ def ServerShutdownAPI(
 
     # バックグラウンドでサーバー終了を開始
     threading.Thread(target=Shutdown).start()
+
+
+@router.get(
+    '/recording-backups',
+    summary = '録画ファイルのバックアップ状況取得 API',
+    response_model = schemas.RecordingBackups,
+)
+async def RecordingBackupsAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    録画ファイルをバックアップ先 (config.yaml の backup.targets) へアップロードした状況を、新しい順に最大 500 件取得する。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    total = await RecordingBackup.all().count()
+    recording_backups = await RecordingBackup.all().order_by('-updated_at').limit(500)
+    return schemas.RecordingBackups(
+        total = total,
+        recording_backups = [
+            schemas.RecordingBackup.model_validate(recording_backup, from_attributes=True)
+            for recording_backup in recording_backups
+        ],
+    )
+
+
+@router.post(
+    '/recording-backups/retry',
+    summary = '録画ファイルのバックアップ再試行 API',
+    status_code = status.HTTP_204_NO_CONTENT,
+)
+async def RecordingBackupsRetryAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    アップロードに失敗した録画ファイルの再試行回数と待機時間をリセットし、直ちにバックアップを再試行させる。<br>
+    自動での再試行の上限回数に達したアップロードも、再び再試行の対象になる。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    reset_count = await RecordingBackup.filter(status='Failed').update(attempt_count=0, next_retry_at=None)
+    logging.info(f'[MaintenanceRouter][RecordingBackupsRetryAPI] Reset {reset_count} failed recording backup(s) for retry.')
+    recording_backup_task = RecordingBackupTask.getInstance()
+    if recording_backup_task is not None:
+        recording_backup_task.requestRun()

@@ -89,6 +89,7 @@ class VideoEncodingTask:
     def buildFFmpegOptions(self,
         quality: QUALITY_TYPES,
         output_ts_offset: float,
+        mmt_seek_seconds: float | None = None,
     ) -> list[str]:
         """
         FFmpeg に渡すオプションを組み立てる
@@ -96,6 +97,7 @@ class VideoEncodingTask:
         Args:
             quality (QUALITY_TYPES): 映像の品質
             output_ts_offset (float): 出力 TS のタイムスタンプオフセット (秒)
+            mmt_seek_seconds (float | None): MMT/TLV 入力のシーク位置 (秒)。MPEG-TS / MPEG-4 入力では None
 
         Returns:
             list[str]: FFmpeg に渡すオプションが連なる配列
@@ -111,12 +113,29 @@ class VideoEncodingTask:
             analyzeduration += 1000000
 
         # 入力
-        ## -analyzeduration をつけることで、ストリームの分析時間を短縮できる
-        options.append(f'-f mpegts -analyzeduration {analyzeduration} -i pipe:0')
+        # MMT/TLV は libaribtlv 対応 FFmpeg に元ファイルを直接開かせ、libaribtlv の RecordingIndex による input seek を利用する
+        ## FFmpeg は直前の RAP からデコードした上で -ss の指定時刻までのフレームを破棄する
+        ## MPEG-TS / MPEG-4 は従来どおり tsreadex が正規化した MPEG-TS を標準入力から受け取る
+        if mmt_seek_seconds is not None:
+            options.extend([
+                '-f', 'libaribtlv',
+                '-ss', str(mmt_seek_seconds),
+                '-i', self.video_stream.recorded_program.recorded_video.file_path,
+            ])
+        else:
+            ## -analyzeduration をつけることで、ストリームの分析時間を短縮できる
+            options.append(f'-f mpegts -analyzeduration {analyzeduration} -i pipe:0')
 
         # ストリームのマッピング
         ## 音声切り替えのため、主音声・副音声両方をエンコード後の TS に含む
-        options.append('-map 0:v:0 -map 0:a:0 -map 0:a:1 -map 0:d? -ignore_unknown')
+        if mmt_seek_seconds is not None:
+            # MMT/TLV 録画では副音声が存在するとは限らず、字幕は現時点で MPEG-TS 出力へ変換できないため映像と音声だけを選ぶ
+            # lavfi の無音 AAC を最後に加えることで、実副音声がなくても出力の第2音声を必ず確保する
+            ## 実副音声がある場合は 0:a:1 が第2音声のまま残り、無音音声は第3音声になる
+            options.append('-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000')
+            options.append('-map 0:v:0 -map 0:a:0 -map 0:a:1? -map 1:a:0 -ignore_unknown')
+        else:
+            options.append('-map 0:v:0 -map 0:a:0 -map 0:a:1 -map 0:d? -ignore_unknown')
 
         # フラグ
         ## 主に FFmpeg の起動を高速化するための設定
@@ -181,13 +200,20 @@ class VideoEncodingTask:
         options.append(f'-output_ts_offset {output_ts_offset}')
 
         # 出力
+        # 無音入力は無限長のため、MMT/TLV 入力では映像の終了に合わせて出力を終了する
+        if mmt_seek_seconds is not None:
+            options.append('-shortest')
         options.append('-y -f mpegts')  # MPEG-TS 出力ということを明示
         options.append('pipe:1')  # 標準出力へ出力
 
         # オプションをスペースで区切って配列にする
         result: list[str] = []
         for option in options:
-            result += option.split(' ')
+            # MMT/TLV の入力ファイル名は空白を含む可能性があるため、subprocess の1引数としてそのまま保持する
+            if mmt_seek_seconds is not None and option == self.video_stream.recorded_program.recorded_video.file_path:
+                result.append(option)
+            else:
+                result += option.split(' ')
 
         return result
 
@@ -408,6 +434,11 @@ class VideoEncodingTask:
         CONFIG = Config()
         ENCODER_TYPE = CONFIG.general.encoder
 
+        # MMT/TLV は libaribtlv 対応 FFmpeg だけが直接入力とランダムシークに対応するため、設定に関わらず FFmpeg を使う
+        is_mmt_tlv = self.video_stream.recorded_program.recorded_video.container_format == 'MMT/TLV'
+        if is_mmt_tlv is True:
+            ENCODER_TYPE = 'FFmpeg'
+
         # 新しいエンコードタスクを起動させた時点で既にエンコード済みのセグメントは使えなくなるので、すべてリセットする
         for segment in self.video_stream.segments:
             if segment.encode_status != 'Pending':
@@ -620,7 +651,11 @@ class VideoEncodingTask:
                 tsreadex_read_pipe = None
                 # MPEG-TS のすべてのセグメントで PAT/PMT を確実に取得するための前処理用
                 initial_pat_pmt_data: bytes | None = None
-                if self.video_stream.recorded_program.recorded_video.container_format == 'MPEG-4':
+                tsreadex_service_id = '-1'
+                if is_mmt_tlv is True:
+                    # MMT/TLV は tsreadex を通さず、後段で FFmpeg が録画ファイルを直接開く
+                    pass
+                elif self.video_stream.recorded_program.recorded_video.container_format == 'MPEG-4':
                     assert file is None
                     # MP4 では psisimux で単一サービスの MPEG-TS を合成して tsreadex -> エンコーダーへの入力とする
                     ## この時、チャンネル情報があれば `-b <NID>/<TSID>/<SID>` の指定に実値を使う
@@ -832,12 +867,18 @@ class VideoEncodingTask:
                 ]
 
                 # tsreadex の読み込み用パイプと書き込み用パイプを作成
-                tsreadex_read_pipe, tsreadex_write_pipe = os.pipe()
+                # MMT/TLV は FFmpeg が元ファイルを直接開くため、tsreadex と接続用パイプを作らない
+                tsreadex_write_pipe: int | None = None
+                if is_mmt_tlv is False:
+                    tsreadex_read_pipe, tsreadex_write_pipe = os.pipe()
 
                 try:
+                    if is_mmt_tlv is True:
+                        pass
                     # MPEG-TS を処理する場合で、直前に PAT/PMT を抽出できた場合
                     # PAT/PMT を先頭に加えて tsreadex に入力する
-                    if initial_pat_pmt_data is not None:
+                    elif initial_pat_pmt_data is not None:
+                        assert tsreadex_write_pipe is not None
                         # PAT/PMT を先頭に加えた TS データ用の読み込み用パイプと書き込み用パイプを作成
                         tsreadex_stdin_read, tsreadex_stdin_write = os.pipe()
                         tsreadex_stdin_write_generation_token = self.__registerTSReadExInputPipe(tsreadex_stdin_write)
@@ -979,26 +1020,34 @@ class VideoEncodingTask:
                                 psisimux_read_pipe = None
                 finally:
                     # tsreadex の書き込み用パイプは子プロセスに渡したので、親プロセス側では必ずクローズする
-                    os.close(tsreadex_write_pipe)
+                    if tsreadex_write_pipe is not None:
+                        os.close(tsreadex_write_pipe)
 
                 # FFmpeg
                 if ENCODER_TYPE == 'FFmpeg':
                     # オプションを取得
-                    encoder_options = self.buildFFmpegOptions(self.video_stream.quality, output_ts_offset)
+                    ## MMT/TLV では、プレイリスト上のセグメント開始時刻を FFmpeg の input seek にそのまま渡す
+                    encoder_options = self.buildFFmpegOptions(
+                        self.video_stream.quality,
+                        output_ts_offset,
+                        mmt_seek_seconds = current_segment.playlist_start_seconds if is_mmt_tlv is True else None,
+                    )
                     logging.info(f'{self.video_stream.log_prefix} FFmpeg Commands:\nffmpeg {" ".join(encoder_options)}')
 
                     # エンコーダープロセスを作成・実行
                     try:
                         self._encoder_process = await asyncio.subprocess.create_subprocess_exec(
                             LIBRARY_PATH['FFmpeg'], *encoder_options,
-                            stdin = tsreadex_read_pipe,  # tsreadex からの入力
+                            # MMT/TLV では FFmpeg が録画ファイルを直接開くため、標準入力は使わない
+                            stdin = asyncio.subprocess.DEVNULL if is_mmt_tlv is True else tsreadex_read_pipe,  # tsreadex からの入力
                             stdout = asyncio.subprocess.PIPE,  # ストリーム出力
                             stderr = asyncio.subprocess.PIPE,  # ストリーム出力
                         )
                     finally:
                         # tsreadex の read 側は子プロセスに渡したので、親プロセス側でクローズする
-                        os.close(tsreadex_read_pipe)
-                        tsreadex_read_pipe = None
+                        if tsreadex_read_pipe is not None:
+                            os.close(tsreadex_read_pipe)
+                            tsreadex_read_pipe = None
 
                 # HWEncC
                 else:
@@ -1016,6 +1065,8 @@ class VideoEncodingTask:
                         )
                     finally:
                         # tsreadex の read 側は子プロセスに渡したので、親プロセス側でクローズする
+                        ## HWEncC は MMT/TLV では使わないため、ここでは必ず tsreadex のパイプが存在する
+                        assert tsreadex_read_pipe is not None
                         os.close(tsreadex_read_pipe)
                         tsreadex_read_pipe = None
 

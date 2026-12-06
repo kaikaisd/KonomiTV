@@ -13,6 +13,7 @@ from app import logging
 from app.config import Config, ReadCurrentConfig
 from app.constants import API_REQUEST_HEADERS, JST, THUMBNAILS_DIR
 from app.models.MirakurunReservation import MirakurunReservation
+from app.recording.TSRecordingProcessor import GetErrorLogPath, TSRecordingProcessor
 from app.utils import GetMirakurunAPIEndpointURL
 from app.utils.TelegramNotifier import TelegramNotifier
 
@@ -299,6 +300,23 @@ class MirakurunRecordingTask:
                 output_path = output_dir / f'{file_base}_{counter}.m2ts'
                 counter += 1
 
+        # 字幕・データ放送を録画するかどうかを決める
+        ## 「デフォルト設定を使う (Default)」の場合は config.yaml の recording.record_caption / record_data_broadcasting に従う
+        is_record_caption = (
+            record_settings.caption_recording_mode == 'Enable' or
+            (record_settings.caption_recording_mode == 'Default' and recording_cfg.record_caption is True)
+        )
+        is_record_data_broadcasting = (
+            record_settings.data_broadcasting_recording_mode == 'Enable' or
+            (record_settings.data_broadcasting_recording_mode == 'Default' and recording_cfg.record_data_broadcasting is True)
+        )
+        # 受信したストリームのドロップ・エラー・スクランブルを集計し、録画しないストリームを取り除く
+        ## 取り除くストリームがない場合は、受信したデータを一切加工せずにそのまま書き込む
+        ts_processor = TSRecordingProcessor(
+            remove_caption = is_record_caption is False,
+            remove_data_broadcasting = is_record_data_broadcasting is False,
+        )
+
         # Mirakurun 形式のサービス ID を計算
         mirakurun_service_id = reservation.getMirakurunServiceId()
         stream_url = GetMirakurunAPIEndpointURL(f'/api/services/{mirakurun_service_id}/stream')
@@ -309,7 +327,8 @@ class MirakurunRecordingTask:
         await reservation.save()
         logging.info(
             f'MirakurunRecordingTask: Starting recording reservation_id={reservation_id} '
-            f'-> "{output_path}" (service_id={mirakurun_service_id}).'
+            f'-> "{output_path}" (service_id={mirakurun_service_id}, '
+            f'caption: {is_record_caption}, data_broadcasting: {is_record_data_broadcasting}).'
         )
 
         # Mirakurun の Service Stream API に接続してストリームをファイルへ書き込む
@@ -373,13 +392,22 @@ class MirakurunRecordingTask:
                             f'MirakurunRecordingTask: Stream ended for reservation_id={reservation_id}.'
                         )
                         break
-                    output_file.write(chunk)
-                    bytes_written += len(chunk)
+                    processed_chunk = ts_processor.process(chunk)
+                    output_file.write(processed_chunk)
+                    bytes_written += len(processed_chunk)
+                # 1 パケットに満たず持ち越していた末尾のデータも書き込む
+                processed_chunk = ts_processor.flush()
+                output_file.write(processed_chunk)
+                bytes_written += len(processed_chunk)
 
             logging.info(
                 f'MirakurunRecordingTask: Recording completed for reservation_id={reservation_id}. '
                 f'Written {bytes_written / 1024 / 1024:.1f} MB to "{output_path}".'
             )
+
+            # ドロップ・エラー・スクランブルの集計を EDCB 互換の .err ファイルに書き出す
+            ## RecordedScanTask が録画ファイルの解析時にこのファイルを読み、ドロップがある録画番組として警告を表示できるようにする
+            self.__writeErrorLog(ts_processor, output_path, reservation_id)
 
             # ステータスを Completed に更新
             reservation.status = 'Completed'  # type: ignore[assignment]
@@ -410,6 +438,8 @@ class MirakurunRecordingTask:
                 f'MirakurunRecordingTask: Recording cancelled for reservation_id={reservation_id}. '
                 'Partial file may exist.'
             )
+            # 途中まで書き込まれた録画ファイルにも、そこまでの集計を残しておく
+            self.__writeErrorLog(ts_processor, output_path, reservation_id)
             reservation.status = 'Failed'  # type: ignore[assignment]
             await reservation.save()
             raise  # CancelledError は再送出して asyncio に伝える
@@ -438,6 +468,29 @@ class MirakurunRecordingTask:
                 output_file.close()
             # 録画タスク辞書から除去
             MirakurunRecordingTask._recording_tasks.pop(reservation_id, None)
+
+    @staticmethod
+    def __writeErrorLog(ts_processor: TSRecordingProcessor, output_path: Path, reservation_id: int) -> None:
+        """
+        録画中に集計したドロップ・エラー・スクランブルを .err ファイルに書き出し、ドロップがあればログに残す。
+
+        Args:
+            ts_processor (TSRecordingProcessor): 録画中のストリームを処理したインスタンス
+            output_path (Path): 録画ファイルのパス
+            reservation_id (int): ログ出力用の録画予約 ID
+        """
+
+        summary = ts_processor.getErrorSummary()
+        try:
+            ts_processor.writeErrorLog(GetErrorLogPath(output_path))
+        except OSError as ex:
+            # .err ファイルを書き出せなくても録画ファイル自体は正常なので、警告のみ残す
+            logging.warning(f'MirakurunRecordingTask: Failed to write error log for reservation_id={reservation_id}: {ex}')
+        if summary.drop_count > 0 or (summary.error_count or 0) > 0 or summary.scramble_count > 0:
+            logging.warning(
+                f'MirakurunRecordingTask: Recording reservation_id={reservation_id} has packet errors. '
+                f'[drop: {summary.drop_count}, error: {summary.error_count}, scramble: {summary.scramble_count}]'
+            )
 
     async def _sendCompletionNotification(
         self,

@@ -29,7 +29,8 @@ cleanupOutdatedCaches();
 
 // 通常画面は従来の generateSW と同じく index.html へ戻し、API と Cloudflare の内部 URL は対象から外す
 registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html'), {
-    denylist: [/^\/api/, /^\/cdn-cgi/],
+    // /data-broadcast/ は ARIB HTML5 データ放送用 VFS Worker の管理下にあるため、index.html へ fallback させない
+    denylist: [/^\/api/, /^\/cdn-cgi/, /^\/data-broadcast(?:\/|$)/],
 }));
 
 // 保存済み HLS は /local/offline-videos/ 以下の仮想 URL として CacheStorage から返す

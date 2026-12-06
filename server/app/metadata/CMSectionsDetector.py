@@ -54,6 +54,23 @@ class CMSectionsDetector:
         self.service_id = service_id
 
 
+    @staticmethod
+    def shouldAnalyze(container_format: CMContainerFormat, enable_mmt_tlv_cm_analysis: bool) -> bool:
+        """
+        設定とコンテナ形式から、CM 区間の解析を実行するかを判定する
+
+        Args:
+            container_format (CMContainerFormat): 解析対象の動画ファイルのコンテナ形式
+            enable_mmt_tlv_cm_analysis (bool): MMT/TLV の高負荷な CM 解析を許可する設定 (config.yaml の video.enable_mmt_tlv_cm_analysis)
+
+        Returns:
+            bool: CM 区間の解析を実行する場合は True
+        """
+
+        # MMT/TLV の CM 解析は 4K 映像のデコードを伴い非常に高負荷なため、明示的に有効化された環境だけで実行する
+        return container_format != 'MMT/TLV' or enable_mmt_tlv_cm_analysis is True
+
+
     async def detectAndSave(self) -> None:
         """
         録画ファイルの CM 区間を検出し、データベースに保存する
@@ -204,6 +221,8 @@ class CMSectionsDetector:
         # -f null: 出力は不要なので /dev/null に捨てる
         ffmpeg_command = [
             LIBRARY_PATH['FFmpeg'],
+            # Raw TLV は拡張子や先頭バイトだけでは安定して自動判定できないため、libaribtlv を組み込んだ同梱 FFmpeg に demuxer を明示する
+            *(['-f', 'libaribtlv'] if self.container_format == 'MMT/TLV' else []),
             '-i', str(self.file_path),
             '-vn',
             '-af', 'silencedetect=noise=-40dB:d=0.3',
