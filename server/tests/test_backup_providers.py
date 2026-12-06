@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest import mock
+from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -18,20 +19,32 @@ from app.config import ServerSettingsBackupTarget
 
 class FakeWebDAVServer:
     """
-    テスト用の最小限の WebDAV サーバー (MKCOL / PUT / MOVE / DELETE と Nextcloud のチャンクアップロードに対応)。
+    テスト用の最小限の WebDAV サーバー
+    (MKCOL / PUT / PROPFIND / MOVE / DELETE と、Content-Range 付きの PUT・Nextcloud のチャンクアップロードに対応)。
     """
 
-    def __init__(self, require_cloudflare_access: bool = False, redirect_to_access_login: bool = False) -> None:
+    def __init__(
+        self,
+        require_cloudflare_access: bool = False,
+        redirect_to_access_login: bool = False,
+        ignore_content_range: bool = False,
+        drop_connection_after_bytes: int | None = None,
+    ) -> None:
         """
         FakeWebDAVServer を初期化する。
 
         Args:
             require_cloudflare_access (bool): Cloudflare Access のサービストークンのヘッダーを必須にするか。
             redirect_to_access_login (bool): すべてのリクエストを Cloudflare Access のログイン画面へリダイレクトするか。
+            ignore_content_range (bool): Content-Range を無視して、PUT のたびにファイル全体を上書きするか。
+            drop_connection_after_bytes (int | None): 最初の PUT で、本文をこのバイト数だけ受信した時点で接続を切るか。
+                (Apache mod_dav と同じく、受信できた所までのデータはファイルに残す)
         """
 
         self.require_cloudflare_access = require_cloudflare_access
         self.redirect_to_access_login = redirect_to_access_login
+        self.ignore_content_range = ignore_content_range
+        self.drop_connection_after_bytes = drop_connection_after_bytes
         # パスごとに保存されたファイルの内容と、作成されたコレクションの一覧
         self.files: dict[str, bytes] = {}
         self.collections: set[str] = set()
@@ -61,7 +74,38 @@ class FakeWebDAVServer:
         if request.method == 'PUT':
             if 'Content-Length' not in request.headers:
                 return web.Response(status=411, text='length required')
-            self.files[path] = await request.read()
+            # 書き込み開始位置 (Content-Range があればその開始位置、なければファイル全体を上書き)
+            content_range = request.headers.get('Content-Range')
+            offset = 0
+            if content_range is not None and self.ignore_content_range is False:
+                offset = int(content_range.split(' ', 1)[1].split('-', 1)[0])
+            existing = self.files.get(path, b'') if content_range is not None and self.ignore_content_range is False else b''
+            if offset > len(existing):
+                return web.Response(status=416)
+            # 指定されたバイト数を受信した時点で接続を切る (通信の途中切断を再現する)
+            if self.drop_connection_after_bytes is not None:
+                received = await request.content.readexactly(self.drop_connection_after_bytes)
+                self.drop_connection_after_bytes = None
+                self.files[path] = existing[:offset] + received
+                assert request.transport is not None
+                request.transport.close()
+                return web.Response(status=500)
+            body = await request.read()
+            self.files[path] = existing[:offset] + body + existing[offset + len(body):]
+            return web.Response(status=201 if offset == 0 else 204)
+        if request.method == 'PROPFIND':
+            if path not in self.files:
+                return web.Response(status=404)
+            return web.Response(status=207, content_type='application/xml', text=(
+                '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response>'
+                f'<D:href>{request.path}</D:href><D:propstat><D:prop>'
+                f'<lp1:getcontentlength xmlns:lp1="DAV:">{len(self.files[path])}</lp1:getcontentlength>'
+                '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>'
+            ))
+        if request.method == 'MOVE' and path in self.files:
+            # 通常のファイルの MOVE (名前の変更)
+            destination = '/' + request.headers['Destination'].split('//', 1)[1].split('/', 1)[1]
+            self.files[unquote(destination)] = self.files.pop(path)
             return web.Response(status=201)
         if request.method == 'MOVE':
             # Nextcloud のチャンクアップロード: アップロード用フォルダのチャンクを連結して Destination に保存する
@@ -71,6 +115,7 @@ class FakeWebDAVServer:
             self.files['/' + str(destination)] = b''.join(self.files.pop(chunk_path) for chunk_path in chunk_paths)
             return web.Response(status=201)
         if request.method == 'DELETE':
+            self.files.pop(path, None)
             return web.Response(status=204)
         return web.Response(status=405)
 
@@ -148,6 +193,101 @@ class WebDAVBackupProviderTest(unittest.IsolatedAsyncioTestCase):
         chunk_puts = [path for method, path in server.requests if method == 'PUT']
         self.assertEqual(len(chunk_puts), 2)  # 約 10MB を 5MB ごとに分割
         self.assertTrue(all(path.startswith('/remote.php/dav/uploads/alice/konomitv-') for path in chunk_puts))
+
+    async def test_content_range_upload(self) -> None:
+        """ContentRange 方式で、一時ファイルにチャンクを書き足してから本来のファイル名に MOVE されることを検証する。"""
+
+        server = FakeWebDAVServer()
+        await server.start()
+        try:
+            target = webdav_target(
+                webdav_url = f'{server.base_url}/dav/',
+                webdav_chunked_upload = 'ContentRange',
+                webdav_chunk_size_mb = 5,
+            )
+            self.assertIsNone(ValidateBackupTarget(target))
+            await WebDAVBackupProvider(target).upload(self.local_path, '2026/番組 #1.m2ts', len(self.content))
+        finally:
+            await server.stop()
+        # 本来のファイル名で保存され、一時ファイルは残っていない
+        self.assertEqual(server.files['/dav/2026/番組 #1.m2ts'], self.content)
+        self.assertEqual(list(server.files), ['/dav/2026/番組 #1.m2ts'])
+        chunk_puts = [path for method, path in server.requests if method == 'PUT']
+        self.assertEqual(len(chunk_puts), 2)  # 約 10MB を 5MB ごとに分割
+        self.assertTrue(all(path.startswith('/dav/2026/.konomitv-upload-') for path in chunk_puts))
+
+    async def test_content_range_upload_resumes_after_disconnect(self) -> None:
+        """ContentRange 方式で、通信が途中で切れても、サーバーに残ったデータの続きから再開して完了することを検証する。"""
+
+        # 最初のチャンクの途中 (3MB) で接続を切る
+        server = FakeWebDAVServer(drop_connection_after_bytes=3 * 1024 * 1024)
+        await server.start()
+        try:
+            target = webdav_target(
+                webdav_url = f'{server.base_url}/dav/',
+                webdav_chunked_upload = 'ContentRange',
+                webdav_chunk_size_mb = 5,
+            )
+            with mock.patch.object(WebDAVBackupProvider, 'RESUMABLE_RESUME_INTERVAL_SECONDS', 0.0):
+                await WebDAVBackupProvider(target).upload(self.local_path, 'hoge.m2ts', len(self.content))
+        finally:
+            await server.stop()
+        self.assertEqual(server.files['/dav/hoge.m2ts'], self.content)
+        # 再開後の最初の PUT は、切断された 3MB の位置から送られている
+        put_count = len([method for method, _ in server.requests if method == 'PUT'])
+        self.assertEqual(put_count, 3)  # 切断された PUT (0〜3MB で切断) + 3MB〜8MB + 8MB〜末尾 の計 3 回
+
+    async def test_content_range_resumes_from_existing_partial(self) -> None:
+        """前回のアップロードで残った一時ファイルがあれば、その続きから送ることを検証する。"""
+
+        server = FakeWebDAVServer()
+        await server.start()
+        try:
+            target = webdav_target(
+                webdav_url = f'{server.base_url}/dav/',
+                webdav_chunked_upload = 'ContentRange',
+                webdav_chunk_size_mb = 5,
+            )
+            # 1 回目: 最初の PUT が終わった時点で例外を発生させ、一時ファイルを残したまま中断する
+            provider = WebDAVBackupProvider(target)
+            original_request = provider._WebDAVBackupProvider__request  # type: ignore[attr-defined]
+            async def FailAfterFirstPut(session: Any, method: str, url: str, *args: Any, **kwargs: Any) -> int:
+                status = await original_request(session, method, url, *args, **kwargs)
+                if method == 'PUT':
+                    raise BackupUploadError('simulated failure')
+                return status
+            with mock.patch.object(provider, '_WebDAVBackupProvider__request', FailAfterFirstPut):
+                with self.assertRaisesRegex(BackupUploadError, 'simulated failure'):
+                    await provider.upload(self.local_path, 'hoge.m2ts', len(self.content))
+            partial_paths = [path for path in server.files if '.konomitv-upload-' in path]
+            self.assertEqual(len(partial_paths), 1)
+            self.assertEqual(len(server.files[partial_paths[0]]), 5 * 1024 * 1024)
+
+            # 2 回目: 残りの約 5MB だけを送って完了する
+            server.requests.clear()
+            await WebDAVBackupProvider(target).upload(self.local_path, 'hoge.m2ts', len(self.content))
+        finally:
+            await server.stop()
+        self.assertEqual(server.files['/dav/hoge.m2ts'], self.content)
+        self.assertEqual(len([method for method, _ in server.requests if method == 'PUT']), 1)
+
+    async def test_content_range_unsupported_server_is_reported(self) -> None:
+        """Content-Range を無視するサーバーでは、ファイルを壊さずにエラーとして報告することを検証する。"""
+
+        server = FakeWebDAVServer(ignore_content_range=True)
+        await server.start()
+        try:
+            target = webdav_target(
+                webdav_url = f'{server.base_url}/dav/',
+                webdav_chunked_upload = 'ContentRange',
+                webdav_chunk_size_mb = 5,
+            )
+            with self.assertRaisesRegex(BackupUploadError, 'does not support Content-Range'):
+                await WebDAVBackupProvider(target).upload(self.local_path, 'hoge.m2ts', len(self.content))
+        finally:
+            await server.stop()
+        # 壊れた一時ファイルは削除され、本来のファイル名でも保存されていない
+        self.assertEqual(server.files, {})
 
     async def test_cloudflare_access_login_redirect_is_reported(self) -> None:
         """Cloudflare Access のログイン画面へリダイレクトされた場合に、認証失敗として例外になることを検証する。"""

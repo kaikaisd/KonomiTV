@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import uuid
 from abc import ABC, abstractmethod
@@ -15,6 +16,7 @@ import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config as BotocoreConfig
 
+from app import logging
 from app.config import ServerSettingsBackupTarget
 
 
@@ -130,6 +132,18 @@ class BackupProvider(ABC):
         """
 
 
+# WebDAV の PROPFIND でファイルサイズ (getcontentlength) だけを取得するリクエストボディ
+PROPFIND_CONTENT_LENGTH_BODY = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<D:propfind xmlns:D="DAV:"><D:prop><D:getcontentlength/></D:prop></D:propfind>'
+)
+
+# PROPFIND のレスポンス (multistatus XML) から getcontentlength の値を取り出す正規表現
+## 名前空間の接頭辞はサーバーごとに異なる (D: / d: / lp1: など) ため、接頭辞を問わずに一致させる
+## 録画ファイル 1 つ分の PROPFIND (Depth: 0) なので、最初に見つかった値をそのファイルのサイズとして扱う
+GETCONTENTLENGTH_PATTERN = re.compile(r'<(?:[A-Za-z0-9_.-]+:)?getcontentlength(?:\s[^>]*)?>\s*(\d+)\s*<')
+
+
 # Nextcloud / ownCloud の WebDAV のファイル URL
 ## 例: https://cloud.example.com/remote.php/dav/files/alice/Recordings/
 NEXTCLOUD_DAV_URL_PATTERN = re.compile(r'^(?P<dav_root>https?://.+/remote\.php/dav)/files/(?P<user>[^/]+)(?:/|$)')
@@ -144,6 +158,13 @@ class WebDAVBackupProvider(BackupProvider):
     # 1 つのリクエストの読み書きが止まったとみなすまでの秒数
     ## 録画ファイルは数 GB あるため、リクエスト全体のタイムアウトは設けない
     SOCKET_TIMEOUT_SECONDS: ClassVar[float] = 300.0
+
+    # ContentRange 方式で、通信エラーにより中断したアップロードを同じ upload() の中で再開する最大回数
+    ## これを超えた場合は upload() を失敗させ、RecordingBackupTask の再試行 (間隔を空けて実行) に任せる
+    ## どちらの場合も、サーバー上に残った途中までのデータの続きから再開する
+    RESUMABLE_MAX_RESUME_COUNT: ClassVar[int] = 5
+    # ContentRange 方式で、通信エラーから再開するまでの待機時間 (秒)
+    RESUMABLE_RESUME_INTERVAL_SECONDS: ClassVar[float] = 10.0
 
 
     def __buildHeaders(self) -> dict[str, str]:
@@ -266,6 +287,8 @@ class WebDAVBackupProvider(BackupProvider):
                 await self.__ensureCollections(session, remote_path)
                 if self.target.webdav_chunked_upload == 'Nextcloud':
                     await self.__uploadNextcloudChunked(session, local_path, remote_path, file_size)
+                elif self.target.webdav_chunked_upload == 'ContentRange':
+                    await self.__uploadContentRange(session, local_path, remote_path, file_size)
                 else:
                     # Content-Length を明示し、チャンク転送エンコーディングを受け付けない WebDAV サーバーでもアップロードできるようにする
                     await self.__request(
@@ -275,6 +298,149 @@ class WebDAVBackupProvider(BackupProvider):
                     )
             except aiohttp.ClientError as ex:
                 raise BackupUploadError(f'WebDAV request failed: {ex}') from ex
+
+
+    async def __getRemoteFileSize(self, session: aiohttp.ClientSession, url: str) -> int | None:
+        """
+        PROPFIND (Depth: 0) で、WebDAV サーバー上のファイルのサイズを取得する。
+
+        Args:
+            session (aiohttp.ClientSession): HTTP セッション
+            url (str): サイズを取得するファイルの URL
+
+        Returns:
+            int | None: ファイルのサイズ (バイト)。ファイルが存在しない場合は None
+
+        Raises:
+            BackupUploadError: 想定外のステータスコードが返された場合や、サイズを取得できなかった場合
+        """
+
+        async with session.request(
+            'PROPFIND', url,
+            headers = {'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+            data = PROPFIND_CONTENT_LENGTH_BODY.encode('utf-8'),
+            auth = self.__buildAuth(),
+            allow_redirects = False,
+        ) as response:
+            # 404: まだファイルが存在しない (初めてアップロードする)
+            if response.status == 404:
+                return None
+            body = await response.text(errors='replace')
+            if response.status != 207:
+                raise BackupUploadError(f'PROPFIND {url} failed with HTTP {response.status}: {body[:300]}')
+        match = GETCONTENTLENGTH_PATTERN.search(body)
+        if match is None:
+            raise BackupUploadError(f'PROPFIND {url} did not return getcontentlength.')
+        return int(match.group(1))
+
+
+    async def __uploadContentRange(
+        self,
+        session: aiohttp.ClientSession,
+        local_path: Path,
+        remote_path: str,
+        file_size: int,
+    ) -> None:
+        """
+        Content-Range 付きの PUT で、録画ファイルを分割してアップロードする (中断した場合は続きから再開できる)。
+        Synology DSM の WebDAV Server や Apache (mod_dav) は、Content-Range 付きの PUT を受け取ると、
+        既存のファイルの指定位置にデータを書き込む。これを利用して、同じフォルダの一時ファイルにチャンクを順に書き足し、
+        すべて書き終えたら MOVE で本来のファイル名に変更する。
+        通信が途中で切れても、サーバー上の一時ファイルには受信できた所までの正しいデータが残るため、
+        次回はそのサイズを PROPFIND で調べて続きから送る。
+
+        Args:
+            session (aiohttp.ClientSession): HTTP セッション
+            local_path (Path): アップロードする録画ファイルのパス
+            remote_path (str): バックアップ先での保存先パス
+            file_size (int): アップロードする録画ファイルのサイズ (バイト)
+
+        Raises:
+            BackupUploadError: アップロードに失敗した場合
+        """
+
+        destination_url = self.__buildURL(remote_path)
+        # 一時ファイルは保存先と同じフォルダに置く (MOVE が同じボリューム内のリネームで済むようにする)
+        ## 番組名を含む長いファイル名に接尾辞を付けると、ファイル名の長さの上限 (255 バイト) を超えることがあるため、
+        ## 保存先パスとファイルサイズのハッシュから短い名前を作る
+        ## ファイルサイズを含めることで、同じパスに別の内容のファイルを再アップロードする際に、古い一時ファイルの続きから送らないようにする
+        partial_key = hashlib.sha1(f'{remote_path}\n{file_size}'.encode()).hexdigest()[:16]
+        partial_path = str(PurePosixPath(remote_path).with_name(f'.konomitv-upload-{partial_key}.partial'))
+        partial_url = self.__buildURL(partial_path)
+        chunk_size = self.target.webdav_chunk_size_mb * 1024 * 1024
+
+        resume_count = 0
+        while True:
+            try:
+                # サーバー上に残っている一時ファイルのサイズを調べ、その続きから送る
+                uploaded_size = await self.__getRemoteFileSize(session, partial_url) or 0
+                # 録画ファイルより大きい一時ファイルは壊れているため、削除して最初から送り直す
+                if uploaded_size > file_size:
+                    logging.warning(
+                        f'[WebDAVBackupProvider] Partial upload is larger than the recording. Restarting from the beginning. '
+                        f'[partial: {uploaded_size} bytes, file: {file_size} bytes]'
+                    )
+                    await self.__request(session, 'DELETE', partial_url, (200, 204, 404))
+                    uploaded_size = 0
+                if uploaded_size > 0:
+                    logging.info(
+                        f'[WebDAVBackupProvider] Resuming upload of {remote_path} from '
+                        f'{uploaded_size / 1024 / 1024:.1f} MB / {file_size / 1024 / 1024:.1f} MB.'
+                    )
+
+                # チャンクを順に Content-Range 付きの PUT で書き足す
+                while uploaded_size < file_size:
+                    length = min(chunk_size, file_size - uploaded_size)
+                    await self.__request(
+                        session, 'PUT', partial_url, (200, 201, 204),
+                        headers = {
+                            'Content-Length': str(length),
+                            'Content-Range': f'bytes {uploaded_size}-{uploaded_size + length - 1}/{file_size}',
+                            'Content-Type': 'application/octet-stream',
+                        },
+                        data = _ReadFileChunks(local_path, uploaded_size, length),
+                    )
+                    # サーバーが Content-Range に従って書き足したかを、一時ファイルのサイズで確かめる
+                    ## Content-Range を無視するサーバーでは、PUT のたびにファイル全体がそのチャンクで上書きされてしまう
+                    expected_size = uploaded_size + length
+                    actual_size = await self.__getRemoteFileSize(session, partial_url)
+                    if actual_size != expected_size:
+                        # 2 つ目以降のチャンクで、一時ファイルがそのチャンクのサイズになっている場合は上書きされている
+                        if uploaded_size > 0 and actual_size == length:
+                            await self.__request(session, 'DELETE', partial_url, (200, 204, 404))
+                            raise BackupUploadError(
+                                'The WebDAV server does not support Content-Range PUT (each chunk overwrote the file). '
+                                "Set webdav_chunked_upload to 'None' for this server."
+                            )
+                        raise BackupUploadError(
+                            f'Partial upload size mismatch after PUT. [expected: {expected_size} bytes, actual: {actual_size} bytes]'
+                        )
+                    uploaded_size = expected_size
+                break
+
+            except (aiohttp.ClientError, TimeoutError) as ex:
+                # 通信エラーで中断した場合は、少し待ってからサーバー上に残ったデータの続きから再開する
+                resume_count += 1
+                if resume_count > self.RESUMABLE_MAX_RESUME_COUNT:
+                    raise BackupUploadError(
+                        f'WebDAV upload was interrupted {resume_count} times. The next retry will resume from the uploaded part: {ex}'
+                    ) from ex
+                logging.warning(
+                    f'[WebDAVBackupProvider] Upload of {remote_path} was interrupted. '
+                    f'Resuming in {self.RESUMABLE_RESUME_INTERVAL_SECONDS:.0f}s '
+                    f'({resume_count}/{self.RESUMABLE_MAX_RESUME_COUNT}): {ex!r}'
+                )
+                await asyncio.sleep(self.RESUMABLE_RESUME_INTERVAL_SECONDS)
+
+        # すべてのチャンクを書き終えたら、一時ファイルを本来のファイル名に変更する (同名のファイルがあれば上書きする)
+        await self.__request(
+            session, 'MOVE', partial_url, (201, 204),
+            headers = {'Destination': destination_url, 'Overwrite': 'T'},
+        )
+        # 変更後のファイルのサイズが録画ファイルと一致することを確かめる
+        final_size = await self.__getRemoteFileSize(session, destination_url)
+        if final_size != file_size:
+            raise BackupUploadError(f'Uploaded file size mismatch. [expected: {file_size} bytes, actual: {final_size} bytes]')
 
 
     async def __uploadNextcloudChunked(

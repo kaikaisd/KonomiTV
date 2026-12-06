@@ -191,7 +191,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）
     - `TSRecordingProcessor.py`: 録画中の MPEG-TS を 1 パケットずつ検査し、ドロップ・エラー・スクランブルを集計して EDCB 互換の `.err` ファイルに書き出すクラス（録画予約で「録画しない」とした字幕・データ放送のストリームを取り除き、PMT を書き換える処理を含む）と、`.err` ファイルの読み取り関数
   - `backup/`: 録画ファイルのバックアップ・同期の実装
-    - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード対応 / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）
+    - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード・Synology DSM / Apache mod_dav 向けの Content-Range による再開可能なアップロード対応 / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）
     - `RecordingBackupTask.py`: 録画が完了した録画ファイルを、`config.yaml` の `backup.targets` の各バックアップ先へ 1 つずつ順にアップロードし、失敗時は間隔を空けて再試行するバックグラウンドタスク
   - `metadata/`: 録画番組データから番組情報などのメタデータを抽出・保存するための実装
     - `RecordedScanTask.py`: 録画フォルダの監視とメタデータの DB への同期を行うタスク
