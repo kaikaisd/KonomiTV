@@ -27,7 +27,7 @@
         "comlink": "^4.4.1",
         "copy-image-clipboard": "^2.1.2",
         "dayjs": "^1.11.13",
-        "dplayer": "github:kaikaisd/DPlayer#5cffd0c4599f4d20dfc44434855a9cb5101a02cd",
+        "dplayer": "github:makeding/DPlayer#929e6a7916c6a4a80b3f77be44a948cbfc978533",
         "floating-vue": "^5.2.2",
         "hls.js": "^1.6.9",
         "idb": "^8.0.3",

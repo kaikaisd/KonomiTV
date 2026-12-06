@@ -21,6 +21,7 @@ import LiveEventManager from '@/services/player/managers/LiveEventManager';
 import MediaSessionManager from '@/services/player/managers/MediaSessionManager';
 import RecordedCMSkipManager from '@/services/player/managers/RecordedCMSkipManager';
 import PlayerManager from '@/services/player/PlayerManager';
+import TLVPlaybackNotification from '@/services/player/TLVPlaybackNotification';
 import Videos, { type IJikkyoComments } from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -127,6 +128,10 @@ class PlayerController {
 
     // 破棄済みかどうか
     private destroyed = false;
+
+    // TLV (BS4K/BS8K) 再生時の再生障害・エラーを、DPlayer 左下の通知として表示するクラス
+    // 同じ破損区間やエラーを何度も通知しないよう、init() のたびに重複排除の状態をリセットする
+    private readonly tlv_playback_notification = new TLVPlaybackNotification();
 
     // ライブ再生開始時の一時ミュートを、保存済みミュートと区別するフラグ
     // 一時ミュートで発火した volumechange を、ユーザー操作として保存しないために使う
@@ -250,6 +255,7 @@ class PlayerController {
 
         // 破棄済みかどうかのフラグを下ろす
         this.destroyed = false;
+        this.tlv_playback_notification.reset();
         this.is_live_startup_temporary_muted = false;
         this.is_offline_fallback_in_progress = false;
 
@@ -999,6 +1005,19 @@ class PlayerController {
 
         // デバッグ用にプレイヤーインスタンスも window 直下に入れる
         (window as any).player = this.player;
+
+        // TLV (BS4K/BS8K) 再生時に、tlvdemux が検出した録画データ・放送ストリームの破損を通知する
+        // 再生を妨げない軽微な破損 (Warning) は通知せず、再生位置が変わる・ユーザーの操作が必要な破損 (Severe) だけを通知する
+        const tlv_dplayer_instance = this.player;
+        tlv_dplayer_instance.on('tlv_playback_damage', (damage: DPlayerType.TLVPlaybackDamage) => {
+            console.warn('[PlayerController] TLV playback damage:', damage);
+            this.tlv_playback_notification.notifyPlaybackDamage(tlv_dplayer_instance, damage, this.playback_mode === 'Live');
+        });
+        // TLV の再生を継続できない致命的なエラーを、原因とともに通知する
+        tlv_dplayer_instance.on('tlv_error', (error: unknown) => {
+            console.error('[PlayerController] TLV playback error:', error);
+            this.tlv_playback_notification.notifyError(tlv_dplayer_instance, error);
+        });
 
         // 録画中の追っかけ再生では、DPlayer に永続化された loop 設定も含めて強制的に無効化する
         // DPlayer は options.loop より LocalStorage の dplayer-loop を優先するため、ここで内部状態と UI を明示的に揃える

@@ -2687,15 +2687,15 @@ dotenv@^16.3.1:
   resolved "https://registry.yarnpkg.com/dotenv/-/dotenv-16.6.1.tgz#773f0e69527a8315c7285d5ee73c4459d20a8020"
   integrity sha512-uBq4egWHTcTt33a72vpSG0z3HnPuIl6NqYcTrKEg2azoEyl2hpW0zqlxysq2pK9HlDIHyHyakeYaYnSAwd8bow==
 
-"dplayer@github:kaikaisd/DPlayer#5cffd0c4599f4d20dfc44434855a9cb5101a02cd":
-  version "1.33.1"
-  resolved "https://codeload.github.com/kaikaisd/DPlayer/tar.gz/5cffd0c4599f4d20dfc44434855a9cb5101a02cd"
+"dplayer@github:makeding/DPlayer#929e6a7916c6a4a80b3f77be44a948cbfc978533":
+  version "1.33.2"
+  resolved "https://codeload.github.com/makeding/DPlayer/tar.gz/929e6a7916c6a4a80b3f77be44a948cbfc978533"
   dependencies:
     aribb24.js "~1.11.5"
     aribb62.js "^0.2.0"
     axios "^1.7.2"
     balloon-css "^1.2.0"
-    tlvdemux "^0.2.4"
+    tlvdemux "^0.3.6"
 
 dunder-proto@^1.0.0, dunder-proto@^1.0.1:
   version "1.0.1"
@@ -5704,10 +5704,10 @@ tinyglobby@^0.2.10, tinyglobby@^0.2.13:
     fdir "^6.5.0"
     picomatch "^4.0.4"
 
-tlvdemux@^0.2.4:
-  version "0.2.4"
-  resolved "https://registry.yarnpkg.com/tlvdemux/-/tlvdemux-0.2.4.tgz#1f7bf11ffd1a95446f44bc8b654ce81724497aa0"
-  integrity sha512-qzjCmX7jeLNe8H+DCZUJFojBRwrmUGsWQM/yIRzPUZbSUA0JKz+12lQTMSq7HzAqieZhAIiYsMIwq7z+gt5uog==
+tlvdemux@^0.3.6:
+  version "0.3.8"
+  resolved "https://registry.yarnpkg.com/tlvdemux/-/tlvdemux-0.3.8.tgz#5282cfc76520bde59c2a377809cfcb9d7617bb63"
+  integrity sha512-6FBTNAeEXmNbXqeyt4ICXvhKRUEEVloe68BerMAABGN+MWaDFBR9jj/TVlcsxk2V7PUnpzctszR1DMCZ9KBRng==
 
 to-regex-range@^5.0.1:
   version "5.0.1"
