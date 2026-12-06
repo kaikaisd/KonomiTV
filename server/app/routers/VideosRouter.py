@@ -42,7 +42,8 @@ router = APIRouter(
     prefix = '/api/videos',
 )
 
-# ページングで一度に取得する録画番組の数
+# ページングで一度に取得する録画番組の数の既定値
+## クライアントの表示形式 (4 列 × 3 行のカードグリッドなど) に合わせて、page_size パラメータで変更できる
 PAGE_SIZE = 30
 
 
@@ -361,6 +362,7 @@ async def VideoStorageAPI() -> schemas.StorageInfo:
 async def VideosAPI(
     order: Annotated[Literal['desc', 'asc', 'ids'], Query(description='ソート順序 (desc or asc or ids) 。ids を指定すると、ids パラメータで指定された順序を維持する。')] = 'desc',
     page: Annotated[int, Query(description='ページ番号。')] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description='1 ページあたりの件数 (1〜100) 。省略時は 30 件。')] = PAGE_SIZE,
     ids: Annotated[list[int] | None, Query(description='録画番組 ID のリスト。指定時は指定された ID の録画番組のみを返す。')] = None,
     channel_id: Annotated[str | None, Query(description='チャンネル ID 。指定時は同一チャンネルの録画番組に絞り込む。')] = None,
     genre: Annotated[str | None, Query(description='ジャンル名。指定時は指定されたジャンルを含む録画番組に絞り込む。')] = None,
@@ -369,7 +371,7 @@ async def VideosAPI(
     series_broadcast_period_id: Annotated[int | None, Query(description='シリーズ放送期間の ID 。指定時は同一放送期間の録画番組に絞り込む。')] = None,
 ):
     """
-    すべての録画番組を一度に 30 件ずつ取得する。<br>
+    すべての録画番組を一度に 30 件ずつ (page_size で変更可能) 取得する。<br>
     order には "desc" か "asc" か "ids" を指定する。"ids" を指定すると、ids パラメータで指定された順序を維持する。<br>
     page (ページ番号) には 1 以上の整数を指定する。<br>
     ids には録画番組 ID のリストを指定できる。指定時は指定された ID の録画番組のみを返す。<br>
@@ -493,7 +495,7 @@ async def VideosAPI(
         # order が 'ids' の場合は、指定された順序を維持する
         if order == 'ids':
             # ページングを考慮して必要な範囲の ID のみを使用
-            target_ids = ids[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+            target_ids = ids[(page - 1) * page_size:page * page_size]
             if not target_ids:
                 # 総数は生 SQL 側と同じ絞り込み条件を適用しないと、フィルタ指定時に件数が食い違ってしまう
                 total_query_set = RecordedProgram.all().filter(id__in=ids)
@@ -512,7 +514,7 @@ async def VideosAPI(
                 where_clause = f'AND rp.id IN ({placeholders})\n        {filter_where_clause}',
                 order = 'DESC'  # order は無視されるが、SQL の構文上必要
             )
-            params = [*target_ids, *filter_params, str(PAGE_SIZE), '0']  # OFFSET は 0 固定
+            params = [*target_ids, *filter_params, str(page_size), '0']  # OFFSET は 0 固定
 
             # 総数を取得
             total_query = 'SELECT COUNT(*) as count FROM recorded_programs rp {} WHERE rp.id IN ({}) {}'.format(
@@ -528,7 +530,7 @@ async def VideosAPI(
                 where_clause = f'AND rp.id IN ({",".join(["?" for _ in ids])})\n        {filter_where_clause}',
                 order = 'DESC' if order == 'desc' else 'ASC'
             )
-            params = [*ids, *filter_params, str(PAGE_SIZE), str((page - 1) * PAGE_SIZE)]
+            params = [*ids, *filter_params, str(page_size), str((page - 1) * page_size)]
 
             # 総数を取得
             total_query = 'SELECT COUNT(*) as count FROM recorded_programs rp {} WHERE rp.id IN ({}) {}'.format(
@@ -544,7 +546,7 @@ async def VideosAPI(
             where_clause = filter_where_clause,
             order = 'DESC' if order == 'desc' else 'ASC'
         )
-        params = [*filter_params, str(PAGE_SIZE), str((page - 1) * PAGE_SIZE)]
+        params = [*filter_params, str(page_size), str((page - 1) * page_size)]
 
         # 総数を取得
         ## WHERE 句が空でも構文が壊れないよう、常に真となる条件を先頭に置く
@@ -593,9 +595,10 @@ async def VideosSearchAPI(
     query: Annotated[str, Query(description='検索キーワード。title または series_title または subtitle のいずれかに部分一致する録画番組を検索する。')] = '',
     order: Annotated[Literal['desc', 'asc'], Query(description='ソート順序 (desc or asc) 。')] = 'desc',
     page: Annotated[int, Query(description='ページ番号。')] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description='1 ページあたりの件数 (1〜100) 。省略時は 30 件。')] = PAGE_SIZE,
 ):
     """
-    指定されたキーワードで録画番組を一度に 30 件ずつ検索する。<br>
+    指定されたキーワードで録画番組を一度に 30 件ずつ (page_size で変更可能) 検索する。<br>
     キーワードは title または series_title または subtitle のいずれかに部分一致する録画番組を検索する。<br>
     order には "desc" か "asc" を指定する。<br>
     page (ページ番号) には 1 以上の整数を指定する。<br>
@@ -732,7 +735,7 @@ async def VideosSearchAPI(
         where_clause = where_clause,
         order = 'DESC' if order == 'desc' else 'ASC'
     )
-    params.extend([str(PAGE_SIZE), str((page - 1) * PAGE_SIZE)])
+    params.extend([str(page_size), str((page - 1) * page_size)])
 
     # 総数を取得するクエリを構築
     total_query = f"""

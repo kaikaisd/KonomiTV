@@ -226,6 +226,16 @@ export const formatRecordingPacketErrors = (program: IRecordedProgram): string =
     return parts.join(' / ');
 };
 
+/**
+ * 録画番組リストの表示形式に応じた、1 ページあたりの録画番組の件数を返す
+ * 4 列 × 3 行のカードグリッド表示では、ちょうど画面を埋める 12 件ずつ表示する
+ * @param layout 録画番組リストの表示形式 (設定の video_recorded_program_list_layout)
+ * @returns 1 ページあたりの件数
+ */
+export const getRecordedProgramListPageSize = (layout: 'List' | 'Card' | 'Card4x3'): number => {
+    return layout === 'Card4x3' ? 12 : 30;
+};
+
 /** 1つの録画 TS ファイルに多重化されている、選択可能なチャンネル情報を表すインターフェース */
 export interface IRecordedVideoAvailableChannel {
     service_id: number;
@@ -287,11 +297,12 @@ class Videos {
      * @param channel_id チャンネル ID (指定時は同一チャンネルの録画番組に絞り込む)
      * @param genre ジャンル名 (指定時は指定されたジャンルを含む録画番組に絞り込む)
      * @param status 録画ファイルの状態 (指定時はその状態の録画番組のみを返す)
+     * @param page_size 1 ページあたりの件数 (null の場合はサーバーの既定値 30 件)
      * @returns 録画番組一覧情報 or 録画番組一覧情報の取得に失敗した場合は null
      */
     static async fetchVideos(order: 'desc' | 'asc' | 'ids' = 'desc', page: number = 1, ids: number[] | null = null,
         channel_id: string | null = null, genre: string | null = null,
-        status: IRecordedVideo['status'] | null = null): Promise<IRecordedPrograms | null> {
+        status: IRecordedVideo['status'] | null = null, page_size: number | null = null): Promise<IRecordedPrograms | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IRecordedPrograms>('/videos', {
@@ -302,6 +313,7 @@ class Videos {
                 channel_id,
                 genre,
                 status,
+                page_size,
             },
             // 録画番組の ID のリストを FastAPI が受け付ける &ids=1&ids=2&ids=3&... の形式にエンコードする
             // ref: https://github.com/axios/axios/issues/5058#issuecomment-1272107602
@@ -325,9 +337,11 @@ class Videos {
      * @param query 検索キーワード
      * @param order ソート順序 ('desc' or 'asc')
      * @param page ページ番号
+     * @param page_size 1 ページあたりの件数 (null の場合はサーバーの既定値 30 件)
      * @returns 検索結果の録画番組一覧情報 or 検索に失敗した場合は null
      */
-    static async searchVideos(query: string, order: 'desc' | 'asc' = 'desc', page: number = 1): Promise<IRecordedPrograms | null> {
+    static async searchVideos(query: string, order: 'desc' | 'asc' = 'desc', page: number = 1,
+        page_size: number | null = null): Promise<IRecordedPrograms | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IRecordedPrograms>('/videos/search', {
@@ -335,6 +349,7 @@ class Videos {
                 query,
                 order,
                 page,
+                page_size,
             },
         });
 

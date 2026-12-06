@@ -31,7 +31,7 @@
 </template>
 <script lang="ts" setup>
 
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
@@ -39,7 +39,8 @@ import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import RecordedProgramList from '@/components/Videos/RecordedProgramList.vue';
-import Videos, { type IRecordedProgram, isChasePlaybackProgram } from '@/services/Videos';
+import Videos, { getRecordedProgramListPageSize, type IRecordedProgram, isChasePlaybackProgram } from '@/services/Videos';
+import useSettingsStore from '@/stores/SettingsStore';
 import useUserStore from '@/stores/UserStore';
 
 // 録画中番組の一覧を再取得する間隔 (ミリ秒)
@@ -64,7 +65,7 @@ let refresh_timer_id = 0;
 const fetchPrograms = async () => {
     // 録画中の番組のみをサーバー側で絞り込んで取得する
     // 全件取得してクライアント側で絞り込むと、録画数に比例して API リクエストが増えてしまうため
-    const result = await Videos.fetchVideos('desc', current_page.value, null, null, null, 'Recording');
+    const result = await Videos.fetchVideos('desc', current_page.value, null, null, null, 'Recording', page_size.value);
     if (result !== null) {
         // 録画終了時刻を大きく過ぎても status が Recording のまま残っている録画は、追っかけ再生できないため除外する
         programs.value = result.recorded_programs.filter(isChasePlaybackProgram);
@@ -84,6 +85,23 @@ const updatePage = async (page: number) => {
         },
     });
 };
+
+// 設定
+const settingsStore = useSettingsStore();
+
+// 録画番組リストの表示形式 (4 列 × 3 行のカードグリッドなど) に応じた 1 ページあたりの件数
+const page_size = computed(() => getRecordedProgramListPageSize(settingsStore.settings.video_recorded_program_list_layout));
+
+// 表示形式が変わって 1 ページあたりの件数が変わったら、1 ページ目から取得し直す
+// (件数が変わるとページ番号の意味も変わるため、表示中のページ番号は維持しない)
+watch(page_size, async () => {
+    if (current_page.value !== 1) {
+        await updatePage(1);
+    } else {
+        is_loading.value = true;
+        await fetchPrograms();
+    }
+});
 
 // クエリパラメータが変更されたら録画中番組を再取得する
 watch(() => route.query, async (newQuery) => {
