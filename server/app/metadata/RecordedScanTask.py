@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import pathlib
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Literal, cast
@@ -1421,17 +1422,25 @@ class RecordedScanTask:
             async with ProcessLimiter.getSemaphore('RecordedScanTask'):
                 # DriveIOLimiter で同一 HDD に対してのバックグラウンドタスクの同時実行数を原則1セッションに制限
                 async with DriveIOLimiter.getSemaphore(file_path):
-                    await asyncio.gather(
-                        # 録画ファイルの CM 区間を検出し DB に保存
-                        CMSectionsDetector(
+                    tasks: list[Coroutine[Any, Any, None]] = []
+                    # 録画ファイルの CM 区間を検出し DB に保存
+                    ## MMT/TLV の CM 解析は非常に高負荷なので、明示的に有効化された環境だけで実行する
+                    if CMSectionsDetector.shouldAnalyze(
+                        recorded_program.recorded_video.container_format,
+                        # config.yaml のホットリロードに追従するため、毎回最新の設定を参照する
+                        Config().video.enable_mmt_tlv_cm_analysis,
+                    ):
+                        tasks.append(CMSectionsDetector(
                             file_path,
                             recorded_program.recorded_video.duration,
                             recorded_program.recorded_video.container_format,
                             recorded_program.service_id,
-                        ).detectAndSave(),
-                        # シークバー用サムネイルとリスト表示用の代表サムネイルの両方を生成
-                        ThumbnailGenerator.fromRecordedProgram(recorded_program).generateAndSave(),
-                    )
+                        ).detectAndSave())
+                    else:
+                        logging.info(f'{file_path}: Skipping MMT/TLV CM analysis because it is disabled.')
+                    # シークバー用サムネイルとリスト表示用の代表サムネイルの両方を生成
+                    tasks.append(ThumbnailGenerator.fromRecordedProgram(recorded_program).generateAndSave())
+                    await asyncio.gather(*tasks)
             logging.info(f'{file_path}: Background analysis task completed.')
 
         except Exception as ex:

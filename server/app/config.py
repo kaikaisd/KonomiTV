@@ -354,6 +354,9 @@ class _ServerSettingsTV(BaseModel):
 class _ServerSettingsVideo(BaseModel):
     recorded_folders: list[DirectoryPath] = []
     exclude_scan_paths: list[str] = []
+    # BS4K/BS8K (MMT/TLV) の録画ファイルでも CM 区間を解析するか
+    ## 4K 映像のデコードを伴い非常に高負荷なため、既定では無効にしている
+    enable_mmt_tlv_cm_analysis: bool = False
 
 class _ServerSettingsCapture(BaseModel):
     upload_folders: list[DirectoryPath] = []

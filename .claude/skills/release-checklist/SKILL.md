@@ -48,7 +48,8 @@ KonomiTV の新バージョンをリリースする前に、ユーザーと一�
     - `gh release list --repo rigaya/NVEnc --limit 1`
     - `gh release list --repo rigaya/VCEEnc --limit 1`
     - `gh release list --repo rigaya/rkmppenc --limit 1`
-    - FFmpeg は BtbN/FFmpeg-Builds のリリースを確認する
+    - FFmpeg は公式 FFmpeg のタグ (`FFMPEG_SOURCE_TAG`) と、MMT/TLV 対応パッチの makeding/ffmpeg-libaribtlv・makeding/libaribtlv のコミット (`FFMPEG_LIBARIBTLV_COMMIT_HASH` / `LIBARIBTLV_COMMIT_HASH`) を確認する
+      - ffmpeg-libaribtlv の `patches/ffmpeg-<バージョン>` が `FFMPEG_SOURCE_TAG` と一致していること (ビルド用の BtbN/FFmpeg-Builds も `FFMPEG_BUILDS_COMMIT_HASH` で固定している)
   - 差分がある場合は「現在 X.XX、最新 X.XX」のように比較結果をユーザーに報告し、更新するか判断を仰ぐ
   - 更新が必要な場合は、ユーザーが `build_thirdparty.yaml` のバージョンを更新してコミットする
 - [ ] **開発版 Dockerfile が参照する thirdparty-latest リリースが最新のビルドになっているか**

@@ -230,6 +230,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
 - `misc/`: メンテナンス・デバッグ用 Pythonスクリプト群
 - `static/`: サーバー API によって提供される静的ファイル (Git 管理下にあり、放送局ロゴなどが含まれる)
 - `thirdparty/`: FFmpeg や QSVEncC などのエンコーダーをはじめとした、ビルド済みのサードパーティー実行ファイル (Git 管理外で、`poetry run task update-thirdparty` で更新する)
+  - 同梱の FFmpeg は、BS4K/BS8K の MMT/TLV 録画を直接読めるよう libaribtlv の demuxer (`-f libaribtlv`) を組み込んだビルド (`.github/workflows/build_thirdparty.yaml` の `build-ffmpeg` ジョブで作成)
 - `pyproject.toml`: Python プロジェクト設定と依存関係 (Poetry)
 - `KonomiTV.py`: KonomiTV サーバーのエントリーポイント
 - `KonomiTV-Service.py`: Windows サービス管理スクリプト & Windows サービスのエントリーポイント

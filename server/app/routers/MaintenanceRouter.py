@@ -284,7 +284,12 @@ async def BackgroundAnalysisAPI():
                 # CM 区間情報が未解析の場合、タスクに追加
                 ## cm_sections が [] の時は「解析はしたが CM 区間がなかった/検出に失敗した」ことを表している
                 ## CM 区間解析はかなり計算コストが高い処理のため、一度解析に失敗した録画ファイルは再解析しない
-                if video_row['cm_sections'] is None:
+                ## MMT/TLV の CM 解析は非常に高負荷なので、明示的に有効化された環境だけで実行する
+                video_container_format = cast(CMContainerFormat, video_row['container_format'])
+                if video_row['cm_sections'] is None and CMSectionsDetector.shouldAnalyze(
+                    video_container_format,
+                    Config().video.enable_mmt_tlv_cm_analysis,
+                ):
                     # JLS 解析はサービス ID で対象ストリームを選ぶため、対応する録画番組を引く
                     db_recorded_program = await RecordedProgram.all() \
                         .select_related('recorded_video') \
@@ -292,7 +297,7 @@ async def BackgroundAnalysisAPI():
                     tasks.append(CMSectionsDetector(
                         file_path = anyio.Path(video_row['file_path']),
                         duration_sec = video_row['duration'],
-                        container_format = cast(CMContainerFormat, video_row['container_format']),
+                        container_format = video_container_format,
                         service_id = db_recorded_program.service_id if db_recorded_program is not None else None,
                     ).detectAndSave())
 
