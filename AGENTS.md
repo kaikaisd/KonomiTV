@@ -151,7 +151,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `BangumiRouter.py`: Bangumi (bgm.tv) 連携 API（個人アクセストークン認証・録画視聴進捗の送信・連携解除）
     - `UsersRouter.py`: ユーザーアカウント管理 API
     - `SettingsRouter.py`: クライアント・サーバー設定管理 API（Telegram テスト通知 `POST /notification/test`・テンプレート検証 `POST /notification/validate-template` を含む）
-    - `MaintenanceRouter.py`: サーバーメンテナンス用 API
+    - `MaintenanceRouter.py`: サーバーメンテナンス用 API（録画ファイルのバックアップ状況の取得・失敗したバックアップの再試行を含む）
     - `VersionRouter.py`: バージョン情報 API
   - `models/`: データベースモデルとスキーマ
     - `MirakurunReservation.py`: Mirakurun バックエンドの録画予約を管理するモデル（チャンネル FK・番組情報・録画設定・ステータス管理）
@@ -171,6 +171,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `CaptureBookmark.py`: キャプチャフォルダとキャプチャ画像の紐付けを管理する中間テーブル
     - `User.py`: ユーザーアカウント情報を管理するモデル（認証情報、権限など）
     - `DeviceAuth.py`: 文字入力が困難な端末を KonomiTV アカウントへ紐付けるための、一時的なデバイスペアリング要求を管理するモデル（OAuth 2.0 Device Authorization Grant 相当）
+    - `RecordingBackup.py`: 録画ファイルを 1 つのバックアップ先へアップロードした状況を、バックアップ先とファイルハッシュの組ごとに管理するモデル（再試行回数・次回再試行日時を含む）
+    - `RecordingBackupTarget.py`: バックアップ先を初めて有効にした日時をバックアップ先の名前ごとに管理するモデル（`include_existing: false` のバックアップ先で対象の録画を絞り込むのに用いる）
   - `migrations/`: Tortoise ORM のマイグレーションツール: Aerich 向けの DB マイグレーション定義 (Aerich で自動生成されたコードを修正したもの)
   - `streams/`: テレビ放送のライブストリーミング・録画番組のオンデマンドストリーミング関連の実装
     - `LiveEncodingTask.py`: ライブストリーミング用のエンコード・ストリーミングタスクを管理
@@ -185,6 +187,10 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `recording/`: Mirakurun バックエンド専用の録画エンジン実装
     - `MirakurunRecordingTask.py`: 録画予約スケジューラー・Mirakurun ストリーム受信・TS ファイル書き込み・Telegram 通知送信を管理するバックグラウンドタスク
     - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）
+    - `TSRecordingProcessor.py`: 録画中の MPEG-TS を 1 パケットずつ検査し、ドロップ・エラー・スクランブルを集計して EDCB 互換の `.err` ファイルに書き出すクラス（録画予約で「録画しない」とした字幕・データ放送のストリームを取り除き、PMT を書き換える処理を含む）と、`.err` ファイルの読み取り関数
+  - `backup/`: 録画ファイルのバックアップ・同期の実装
+    - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード対応 / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）
+    - `RecordingBackupTask.py`: 録画が完了した録画ファイルを、`config.yaml` の `backup.targets` の各バックアップ先へ 1 つずつ順にアップロードし、失敗時は間隔を空けて再試行するバックグラウンドタスク
   - `metadata/`: 録画番組データから番組情報などのメタデータを抽出・保存するための実装
     - `RecordedScanTask.py`: 録画フォルダの監視とメタデータの DB への同期を行うタスク
     - `MetadataAnalyzer.py`: 録画ファイルのメタデータを解析するクラス
@@ -209,10 +215,10 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `ProcessLimiter.py`: プロセスごとの同時実行数を制限するためのユーティリティクラス
     - `RecordingStatusProvider.py`: 録画バックエンドが把握している録画中ファイルパスの一覧を提供するクラス（追っかけ再生の対象判定に用いる）
     - `TelegramNotifier.py`: Telegram Bot 経由の録画完了通知送信クラス（サムネイル添付・HTML テンプレート展開・テスト通知対応）
-    - `LogRotation.py`: JST 基準で日次ローテーションを行うログハンドラー
+    - `LogRotation.py`: JST 基準で日次ローテーションを行うログハンドラー（サーバーログ・アクセスログ共通）と、前日より前のアーカイブの gzip 圧縮・保持期限を過ぎたアーカイブや古いエンコーダーログの削除
     - `FastAPITaskUtil.py`: FastAPI で定期実行タスクを定義するための `repeat_every` デコレーター（fastapi-utils から移植）
   - `app.py`: FastAPI アプリケーションやルーターの初期化・バックグラウンドタスクの定義
-  - `config.py`: サーバー設定 (`config.yaml`) のロードとバリデーション・`ConfigFileWatcher` による config.yaml ホットリロード（`_ServerSettingsRecording` で録画終了マージン・ファイル名テンプレートを管理）
+  - `config.py`: サーバー設定 (`config.yaml`) のロードとバリデーション・`ConfigFileWatcher` による config.yaml ホットリロード（`_ServerSettingsRecording` で録画終了マージン・ファイル名テンプレート・字幕/データ放送の録画のデフォルトを、`_ServerSettingsBackup` で録画ファイルのバックアップ先を管理）
   - `constants.py`: サーバー全体で用いられるグローバル定数
   - `logging.py`: ロギング設定
   - `schemas.py`: API リクエスト/レスポンス型に用いる Pydantic スキーマ
