@@ -160,6 +160,9 @@ class RecordedVideo(PydanticModel):
     video_resolution_width: int
     video_resolution_height: int
     has_video_stream_changes: bool = False
+    packet_drop_count: int | None = None
+    packet_error_count: int | None = None
+    packet_scramble_count: int | None = None
     primary_audio_codec: Literal['AAC-LC']
     primary_audio_channel: Literal['Monaural', 'Stereo', '3ch', '4ch', '5ch', '5.1ch', '6.1ch', '7.1ch', '10.2ch', '22.2ch']
     primary_audio_sampling_rate: int

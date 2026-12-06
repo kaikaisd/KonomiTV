@@ -43,6 +43,12 @@ class RecordedVideo(TortoiseModel):
     video_resolution_width = fields.IntField()
     video_resolution_height = fields.IntField()
     has_video_stream_changes = fields.BooleanField(default=False)
+    # 録画時のドロップ数・エラーパケット数・スクランブルパケット数の合計
+    ## 録画ファイルに対応する .err ファイル (EDCB または KonomiTV の録画エンジンが出力) から読み取る
+    ## None は .err ファイルがなく不明であることを表す (EDCB の .err にはエラーパケット数が含まれないため、packet_error_count のみ None のこともある)
+    packet_drop_count = cast(TortoiseField[int | None], fields.IntField(null=True))
+    packet_error_count = cast(TortoiseField[int | None], fields.IntField(null=True))
+    packet_scramble_count = cast(TortoiseField[int | None], fields.IntField(null=True))
     primary_audio_codec = cast(TortoiseField[Literal['AAC-LC']], fields.CharField(255))
     primary_audio_channel = cast(TortoiseField[Literal['Monaural', 'Stereo', '3ch', '4ch', '5ch', '5.1ch', '6.1ch', '7.1ch', '10.2ch', '22.2ch']], fields.CharField(255))
     primary_audio_sampling_rate = fields.IntField()

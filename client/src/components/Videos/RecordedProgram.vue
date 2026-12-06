@@ -34,6 +34,11 @@
                 <div v-else-if="program.is_partially_recorded" class="recorded-program__thumbnail-status recorded-program__thumbnail-status--partial">
                     ⚠️ 一部のみ録画
                 </div>
+                <!-- 録画時にドロップ・エラー・スクランブルが発生した録画番組 (件数はツールチップで表示) -->
+                <div v-else-if="hasPacketErrors" class="recorded-program__thumbnail-status recorded-program__thumbnail-status--packet-errors"
+                    :title="`録画時に受信エラーが発生しています (${packetErrorsLabel})。映像や音声が乱れている可能性があります。`">
+                    ⚠️ ドロップあり
+                </div>
                 <!-- エンコード済みバッジ (completed_encoding_task が存在する場合に表示) -->
                 <div v-if="completed_encoding_task !== null" class="recorded-program__thumbnail-status recorded-program__thumbnail-status--encoded">
                     <Icon icon="fluent:checkmark-circle-12-regular" width="15px" height="15px" />
@@ -418,7 +423,13 @@ import EncodingTasks, { IEncodingTask } from '@/services/EncodingTasks';
 import OfflineVideos, { type IOfflineDownloadJob, type IOfflineVideo } from '@/services/OfflineVideos';
 import SeriesService from '@/services/Series';
 import Settings, { IEncodingProfile } from '@/services/Settings';
-import Videos, { isChasePlaybackProgram, type IRecordedProgram, type IRecordedVideoAvailableChannel } from '@/services/Videos';
+import Videos, {
+    formatRecordingPacketErrors,
+    hasRecordingPacketErrors,
+    isChasePlaybackProgram,
+    type IRecordedProgram,
+    type IRecordedVideoAvailableChannel,
+} from '@/services/Videos';
 import useSettingsStore from '@/stores/SettingsStore';
 import useUserStore from '@/stores/UserStore';
 import Utils, { PlayerUtils, ProgramUtils } from '@/utils';
@@ -685,6 +696,11 @@ const isOfflineInteractionBlocked = computed(() => {
 // 録画中の番組は、録画ファイルの伸長に合わせて HLS プレイリストが更新される追っかけ再生で視聴できる
 // オフライン保存ページではサーバーへ接続できないため、追っかけ再生の対象外とする
 const isChasePlayable = computed(() => props.forOffline !== true && isChasePlaybackProgram(props.program));
+
+// 録画時にドロップ・エラー・スクランブルが発生した録画番組かどうかと、その件数の表示用文字列
+// 録画ファイルに対応する .err ファイルから読み取った値で、不明な場合は警告を表示しない
+const hasPacketErrors = computed(() => hasRecordingPacketErrors(props.program));
+const packetErrorsLabel = computed(() => formatRecordingPacketErrors(props.program));
 
 // 録画終了時刻を大きく過ぎても status が Recording のまま残っている録画番組かどうか
 // 録画プロセスの異常終了などで status が更新されないまま残った録画で、追っかけ再生の対象にならないため無効表示にする

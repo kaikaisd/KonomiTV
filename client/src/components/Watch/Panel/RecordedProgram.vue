@@ -39,6 +39,11 @@
                     <span class="ml-2">録画期間: {{playerStore.recorded_program.is_partially_recorded ? '(一部のみ録画)' : ''}}</span><br>
                     <span>{{ProgramUtils.getRecordingTime(playerStore.recorded_program)}}</span>
                 </div>
+                <!-- 録画時にドロップ・エラー・スクランブルが発生した録画番組では、映像や音声が乱れている可能性を警告する -->
+                <div class="program-info__status program-info__status--warning" v-if="hasPacketErrors">
+                    <Icon icon="fluent:warning-16-filled" height="15px" style="margin-left: -1px; margin-bottom: -3px;" />
+                    <span class="ml-2">録画時に受信エラーが発生しています ({{packetErrorsLabel}})。映像や音声が乱れている可能性があります。</span>
+                </div>
                 <div class="program-info__status">
                     <Icon icon="bi:chat-left-text-fill" height="12.5px" style="margin-bottom: -3px" />
                     <span class="ml-2">コメント数:</span>
@@ -93,6 +98,7 @@ import { defineComponent } from 'vue';
 import OfflineVideoDownloadDialog from '@/components/Videos/Dialogs/OfflineVideoDownloadDialog.vue';
 import Message from '@/message';
 import OfflineVideos, { type IOfflineDownloadJob, type IOfflineVideo } from '@/services/OfflineVideos';
+import { formatRecordingPacketErrors, hasRecordingPacketErrors } from '@/services/Videos';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { ProgramUtils } from '@/utils';
@@ -126,6 +132,16 @@ export default defineComponent({
     },
     computed: {
         ...mapStores(usePlayerStore, useSettingsStore),
+
+        // 録画時にドロップ・エラー・スクランブルが発生した録画番組かどうか
+        hasPacketErrors(): boolean {
+            return hasRecordingPacketErrors(this.playerStore.recorded_program);
+        },
+
+        // 録画時のドロップ・エラー・スクランブルの件数の表示用文字列
+        packetErrorsLabel(): string {
+            return formatRecordingPacketErrors(this.playerStore.recorded_program);
+        },
 
         // マイリストに追加されているかどうか
         isInMylist(): boolean {
@@ -353,6 +369,10 @@ export default defineComponent({
             line-height: 170%;
             @include smartphone-horizontal {
                 font-size: 11.5px;
+            }
+
+            &--warning {
+                color: rgb(var(--v-theme-warning));
             }
         }
 

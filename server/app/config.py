@@ -381,6 +381,11 @@ class _ServerSettingsRecording(BaseModel):
     # 使用可能な変数: {TITLE} {YEAR} {MONTH} {DAY} {HOUR} {MIN} {SEC} {CHANNEL}
     # 空文字列の場合は {TITLE}_{YEAR}{MONTH}{DAY}_{HOUR}{MIN}{SEC}_{CHANNEL} 相当のデフォルト形式を使用する
     filename_format: str = ''
+    # 録画予約の「字幕データ」「データ放送」が「デフォルト設定を使う」のときに、それぞれ録画するかどうか
+    # false にすると、録画時に該当するストリームを取り除き PMT を書き換えて保存する (録画ファイルのサイズを削減できる)
+    # データ放送を取り除いた録画ファイルでは、録画番組の再生時にデータ放送を表示できなくなる
+    record_caption: bool = True
+    record_data_broadcasting: bool = True
 
 class _EncodingProfile(BaseModel):
     """

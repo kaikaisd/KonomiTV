@@ -149,6 +149,8 @@ export interface IServerSettings {
     recording: {
         end_margin_seconds: number;
         filename_format: string;
+        record_caption: boolean;
+        record_data_broadcasting: boolean;
     };
     encoding: {
         output_directory: string;
@@ -214,6 +216,8 @@ export const IServerSettingsDefault: IServerSettings = {
     recording: {
         end_margin_seconds: 5,
         filename_format: '',
+        record_caption: true,
+        record_data_broadcasting: true,
     },
     encoding: {
         output_directory: '',

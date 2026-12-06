@@ -16,6 +16,7 @@ from app.config import Config, LoadConfig
 from app.constants import JST, LIBRARY_PATH
 from app.metadata.MMTSInfoAnalyzer import MMTSInfoAnalyzer
 from app.metadata.TSInfoAnalyzer import TSInfoAnalyzer
+from app.recording.TSRecordingProcessor import ReadErrorLog
 from app.utils import ClosestMultiple
 from app.utils.TSInformation import TSInformation
 from app.utils.TSKeyFrameSeeker import TSKeyFrameSeeker, TSStreamInfo
@@ -524,6 +525,11 @@ class MetadataAnalyzer:
         # 録画ファイル情報を表すモデルを作成
         now = datetime.now(tz=JST)
         stat_info = self.recorded_file_path.stat()
+
+        # 録画ファイルに対応する .err ファイル (EDCB または KonomiTV の録画エンジンが出力) から、録画時のドロップ数などを読み取る
+        ## .err ファイルがない場合は不明 (None) とし、UI で警告を表示しない
+        error_summary = ReadErrorLog(self.recorded_file_path)
+
         recorded_video = schemas.RecordedVideo(
             status = 'Recorded',  # この時点では録画済みとしておく
             file_path = str(self.recorded_file_path),
@@ -542,6 +548,9 @@ class MetadataAnalyzer:
             video_resolution_width = video_resolution_width,
             video_resolution_height = video_resolution_height,
             has_video_stream_changes = has_video_stream_changes,
+            packet_drop_count = error_summary.drop_count if error_summary is not None else None,
+            packet_error_count = error_summary.error_count if error_summary is not None else None,
+            packet_scramble_count = error_summary.scramble_count if error_summary is not None else None,
             primary_audio_codec = primary_audio_codec,
             primary_audio_channel = primary_audio_channel,
             primary_audio_sampling_rate = primary_audio_sampling_rate,

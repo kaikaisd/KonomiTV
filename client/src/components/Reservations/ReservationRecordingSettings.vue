@@ -12,7 +12,7 @@
         <div v-if="versionStore.is_mirakurun_backend" class="recording-warning-banner recording-warning-banner--info">
             <Icon icon="fluent:info-16-filled" class="recording-warning-banner__icon" style="color: rgb(var(--v-theme-primary));" />
             <span class="recording-warning-banner__text" style="color: rgb(var(--v-theme-primary-lighten-1));">
-                Mirakurun バックエンドでは、録画フォルダ・録画マージン・優先度のみ設定できます。
+                Mirakurun バックエンドでは、録画フォルダ・録画マージン・優先度・字幕データ/データ放送の録画のみ設定できます。
             </span>
         </div>
 
@@ -169,8 +169,9 @@
             </div>
         </div>
 
-        <!-- 字幕データ録画設定 (EDCB バックエンドのみ) -->
-        <div v-if="!versionStore.is_mirakurun_backend" class="reservation-recording-settings__section">
+        <!-- 字幕データ録画設定 -->
+        <!-- Mirakurun バックエンドでは、録画エンジンが「録画しない」ストリームを取り除いて保存する -->
+        <div class="reservation-recording-settings__section">
             <div class="reservation-recording-settings__label">字幕データ録画設定</div>
             <div class="reservation-recording-settings__description">
                 字幕データはほとんど録画容量を消費しません。<br>
@@ -188,8 +189,9 @@
             </v-select>
         </div>
 
-        <!-- データ放送録画設定 (EDCB バックエンドのみ) -->
-        <div v-if="!versionStore.is_mirakurun_backend" class="reservation-recording-settings__section">
+        <!-- データ放送録画設定 -->
+        <!-- Mirakurun バックエンドでは、録画エンジンが「録画しない」ストリームを取り除いて保存する -->
+        <div class="reservation-recording-settings__section">
             <div class="reservation-recording-settings__label">データ放送録画設定</div>
             <div class="reservation-recording-settings__description">
                 データ放送は30分で 500MB 以上録画容量を消費する上、KonomiTV は録画再生時のデータ放送表示に非対応です。<br>
@@ -369,7 +371,10 @@ const captionRecordingOptions = computed(() => {
     const globalDefaults = props.presets?.global_defaults;
     const defaultLabel = globalDefaults
         ? `デフォルト設定を使う (${globalDefaults.caption_recording_mode === 'Enable' ? '録画する' : '録画しない'})`
-        : 'デフォルト設定を使う';
+        // Mirakurun バックエンドでは、config.yaml の recording.record_caption がデフォルト設定になる
+        : versionStore.is_mirakurun_backend
+            ? 'デフォルト設定を使う (config.yaml の recording.record_caption に従う)'
+            : 'デフォルト設定を使う';
     return [
         { title: defaultLabel, value: 'Default' },
         { title: '録画する', value: 'Enable' },
@@ -383,7 +388,10 @@ const dataBroadcastingRecordingOptions = computed(() => {
     const globalDefaults = props.presets?.global_defaults;
     const defaultLabel = globalDefaults
         ? `デフォルト設定を使う (${globalDefaults.data_broadcasting_recording_mode === 'Enable' ? '録画する' : '録画しない'})`
-        : 'デフォルト設定を使う';
+        // Mirakurun バックエンドでは、config.yaml の recording.record_data_broadcasting がデフォルト設定になる
+        : versionStore.is_mirakurun_backend
+            ? 'デフォルト設定を使う (config.yaml の recording.record_data_broadcasting に従う)'
+            : 'デフォルト設定を使う';
     return [
         { title: defaultLabel, value: 'Default' },
         { title: '録画する', value: 'Enable' },
