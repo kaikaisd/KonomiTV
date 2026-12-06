@@ -31,6 +31,7 @@
         "floating-vue": "^5.2.2",
         "hls.js": "^1.6.9",
         "idb": "^8.0.3",
+        "libaribhtml5": "^0.1.7",
         "mitt": "^3.0.1",
         "mpeg2toh264": "github:soraneoumi/mpeg2toh264#ee8e1da59d76f17fc540a9440ceb0e83bddfa02d",
         "mpegts.js": "github:tsukumijima/mpegts.js#c69a71c809b6e0a53f7101455333f8b3d98460d0",

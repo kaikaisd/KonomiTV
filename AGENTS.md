@@ -116,6 +116,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `ReservationConditions.ts`: キーワード自動予約ルール CRUD API クライアント
     - `player/`: KonomiTV の視聴画面で用いられるライブ/ビデオプレイヤーのロジック (重要)
       - `managers/`: PlayerController に紐づく様々な機能のロジックを提供し、各機能に責任を持つ PlayerManager 群
+        - `TLVDataBroadcastingManager.ts`: BS4K/BS8K (MMT/TLV) の ARIB STD-B62 HTML5 データ放送を libaribhtml5 で表示する PlayerManager（`/data-broadcast/` スコープの VFS Service Worker を利用する）
       - `PlayerController.ts`: 動画プレイヤーである DPlayer に関連するロジックを丸ごとラップするクラスで、KonomiTV の再生系ロジックの中核を担う
   - `utils/`: ユーティリティ関数とヘルパー
   - `workers/`: 重い処理をバックグラウンドで実行するための Web Workers コード (with Comlink)
@@ -125,7 +126,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `App.vue`: アプリケーションのルートコンポーネント (グローバル CSS 定義もここに含まれる)
   - `main.ts`: アプリケーションのエントリーポイント・初期化処理
 - `package.json`: Node.js プロジェクト設定と依存関係 (yarn)
-- `vite.config.mts`: Vite ビルド設定
+- `vite.config.mts`: Vite ビルド設定（libaribhtml5 の VFS Service Worker を `/data-broadcast/arib-vfs-sw.js` として提供するプラグインを含む）
+- `vite.arib-vfs-worker.mts`: libaribhtml5 の VFS Service Worker に、許可ホストの外部文書をサーバー経由で取得する処理を追加するパッチ
 - `tsconfig.json`: TypeScript 設定
 - `.eslintrc.json`: ESLint コードスタイル設定
 
@@ -142,7 +144,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `ReservationsRouter.py`: 録画予約関連 API（EDCB 連携 + Mirakurun バックエンド向け CRUD）
     - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）
     - `RecordingPresetsRouter.py`: 録画設定プリセット一覧 API
-    - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API
+    - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API（BML 向けの汎用プロキシと、BS4K/BS8K の ARIB HTML5 データ放送向けに許可ホスト・公開 IP のみへ中継する `/arib-html5/request` を含む）
     - `CapturesRouter.py`: キャプチャ画像管理 API
     - `EncodingTasksRouter.py`: 録画番組のバッチエンコードタスク管理 API（タスクの追加・更新・進捗イベント・エンコード済みファイルのダウンロード）
     - `TwitterRouter.py`: Twitter 連携 API

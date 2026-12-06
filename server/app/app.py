@@ -158,8 +158,12 @@ def Root(file: str):
 
     # 存在しない静的ファイルが指定された場合
     else:
-        if file.startswith('api/') or file.startswith('local/'):
+        if (file.startswith('api/') or file.startswith('local/') or
+            file == 'data-broadcast' or file.startswith('data-broadcast/')):
             # サーバー側に存在しない API または Service Worker が提供する仮想 URL へ直接アクセスされた場合は 404 Not Found を返す
+            ## /data-broadcast/ は BS4K/BS8K の ARIB HTML5 データ放送用 VFS Worker の管理下にある仮想 URL
+            ## ここを index.html へ fallback させると、VFS Worker がリソースを解決できなかった際に
+            ## KonomiTV 本体がデータ放送 iframe 内で起動してしまう
             return JSONResponse({'detail': 'Not Found'}, status_code = status.HTTP_404_NOT_FOUND)
         else:
             # パスに api/ が前方一致で含まれていなければ、index.html を返す

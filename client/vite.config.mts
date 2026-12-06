@@ -1,4 +1,5 @@
 
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 import vue from '@vitejs/plugin-vue';
@@ -6,6 +7,30 @@ import { defineConfig } from 'vite';
 import { comlink } from 'vite-plugin-comlink';
 import { VitePWA } from 'vite-plugin-pwa';
 import vuetify, { transformAssetUrls } from 'vite-plugin-vuetify';
+
+import { patchARIBVFSWorkerSource } from './vite.arib-vfs-worker.mts';
+
+// BS4K/BS8K の ARIB HTML5 データ放送で用いる、libaribhtml5 同梱の VFS Service Worker
+// /data-broadcast/ をスコープとして登録するため、開発サーバーでもビルド成果物でも /data-broadcast/arib-vfs-sw.js として提供する
+const aribVfsWorkerPath = fileURLToPath(new URL('./node_modules/libaribhtml5/dist/sdk/arib-vfs-sw.js', import.meta.url));
+const loadARIBVFSWorkerSource = () => patchARIBVFSWorkerSource(readFileSync(aribVfsWorkerPath, 'utf-8'));
+const aribVfsWorkerPlugin = {
+    name: 'konomitv-arib-vfs-worker',
+    configureServer(server: {middlewares: {use: (path: string, handler: (request: unknown, response: any) => void) => void}}) {
+        server.middlewares.use('/data-broadcast/arib-vfs-sw.js', (_request, response) => {
+            response.statusCode = 200;
+            response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+            response.end(loadARIBVFSWorkerSource());
+        });
+    },
+    generateBundle(this: {emitFile: (asset: {type: 'asset'; fileName: string; source: string | Uint8Array}) => void}) {
+        this.emitFile({
+            type: 'asset',
+            fileName: 'data-broadcast/arib-vfs-sw.js',
+            source: loadARIBVFSWorkerSource(),
+        });
+    },
+};
 
 
 // Vite の設定
@@ -60,6 +85,15 @@ export default defineConfig({
         port: 7011,
         strictPort: true,
         allowedHosts: true,
+        proxy: {
+            // データ放送 iframe は CSP で同一 origin に閉じ込めるため、VFS Worker からの外部文書取得は
+            // 開発サーバーでも同一 origin の /api を経由させる (それ以外の API リクエストは従来通り :7000 を直接叩く)
+            '/api': {
+                // Akebi HTTPS Server を経由せず、内部の HTTP サーバー (127.0.0.77:7010) へ直接転送する
+                target: 'http://127.0.0.77:7010',
+                changeOrigin: true,
+            },
+        },
     },
     preview: {
         host: '0.0.0.0',
@@ -69,6 +103,7 @@ export default defineConfig({
     },
     // プラグインの設定
     plugins: [
+        aribVfsWorkerPlugin,
         comlink(),
         vue({
             template: {

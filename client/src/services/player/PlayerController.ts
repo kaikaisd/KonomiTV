@@ -20,6 +20,7 @@ import LiveDataBroadcastingManager from '@/services/player/managers/LiveDataBroa
 import LiveEventManager from '@/services/player/managers/LiveEventManager';
 import MediaSessionManager from '@/services/player/managers/MediaSessionManager';
 import RecordedCMSkipManager from '@/services/player/managers/RecordedCMSkipManager';
+import TLVDataBroadcastingManager from '@/services/player/managers/TLVDataBroadcastingManager';
 import PlayerManager from '@/services/player/PlayerManager';
 import TLVPlaybackNotification from '@/services/player/TLVPlaybackNotification';
 import Videos, { type IJikkyoComments } from '@/services/Videos';
@@ -1311,7 +1312,10 @@ class PlayerController {
             this.player_managers = [
                 new LiveEventManager(this.player),
                 new LiveCommentManager(this.player),
-                new LiveDataBroadcastingManager(this.player),
+                // BS4K/BS8K (MMT/TLV) の放送では BML ではなく ARIB STD-B62 HTML5 のデータ放送が送出されるため、専用の PlayerManager を使う
+                this.player.quality?.type === 'tlv' ?
+                    new TLVDataBroadcastingManager(this.player, this.playback_mode) :
+                    new LiveDataBroadcastingManager(this.player),
                 new CaptureManager(this.player, this.playback_mode),
                 new DocumentPiPManager(this.player, this.playback_mode),
                 new KeyboardShortcutManager(this.player, this.playback_mode),
@@ -1320,6 +1324,8 @@ class PlayerController {
         } else {
             // ビデオ視聴時に設定する PlayerManager
             this.player_managers = [
+                // MMT/TLV の録画を TLV のまま再生する場合は、録画に含まれる ARIB STD-B62 HTML5 データ放送を表示する
+                ...(this.player.quality?.type === 'tlv' ? [new TLVDataBroadcastingManager(this.player, this.playback_mode)] : []),
                 new RecordedCMSkipManager(this.player),
                 new CaptureManager(this.player, this.playback_mode),
                 new DocumentPiPManager(this.player, this.playback_mode),
