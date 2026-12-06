@@ -1095,3 +1095,29 @@ class EncodingTaskUpdateRequest(BaseModel):
     priority: int | None = None
     # ステータス変更 (キャンセルのみ許可)
     status: Literal['Cancelled'] | None = None
+
+# ***** 録画ファイルのバックアップ・同期 *****
+
+class RecordingBackup(BaseModel):
+    """録画ファイルを 1 つのバックアップ先へアップロードした状況"""
+    id: int
+    # バックアップ先の名前 (config.yaml の backup.targets[].name)
+    target_name: str
+    # バックアップ元の録画ファイル (ローカルから削除済みの場合は None)
+    recorded_video_id: int | None
+    file_path: str
+    file_size: int
+    # バックアップ先でのファイルのパス (WebDAV の URL パス、または S3 のオブジェクトキー)
+    remote_path: str
+    status: Literal['Uploading', 'Completed', 'Failed']
+    attempt_count: int
+    error_message: str | None
+    next_retry_at: datetime | None
+    uploaded_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+class RecordingBackups(BaseModel):
+    """録画ファイルのアップロード状況の一覧"""
+    total: int
+    recording_backups: list[RecordingBackup]

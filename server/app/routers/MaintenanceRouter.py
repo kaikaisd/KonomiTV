@@ -18,6 +18,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sse_starlette.sse import EventSourceResponse
 
 from app import logging, schemas
+from app.backup.RecordingBackupTask import RecordingBackupTask
 from app.config import Config
 from app.constants import (
     KONOMITV_ACCESS_LOG_PATH,
@@ -33,6 +34,7 @@ from app.models.Channel import Channel
 from app.models.Program import Program
 from app.models.RecordedProgram import RecordedProgram
 from app.models.RecordedVideo import RecordedVideo
+from app.models.RecordingBackup import RecordingBackup
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
 
@@ -404,3 +406,48 @@ def ServerShutdownAPI(
 
     # バックグラウンドでサーバー終了を開始
     threading.Thread(target=Shutdown).start()
+
+
+@router.get(
+    '/recording-backups',
+    summary = '録画ファイルのバックアップ状況取得 API',
+    response_model = schemas.RecordingBackups,
+)
+async def RecordingBackupsAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    録画ファイルをバックアップ先 (config.yaml の backup.targets) へアップロードした状況を、新しい順に最大 500 件取得する。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    total = await RecordingBackup.all().count()
+    recording_backups = await RecordingBackup.all().order_by('-updated_at').limit(500)
+    return schemas.RecordingBackups(
+        total = total,
+        recording_backups = [
+            schemas.RecordingBackup.model_validate(recording_backup, from_attributes=True)
+            for recording_backup in recording_backups
+        ],
+    )
+
+
+@router.post(
+    '/recording-backups/retry',
+    summary = '録画ファイルのバックアップ再試行 API',
+    status_code = status.HTTP_204_NO_CONTENT,
+)
+async def RecordingBackupsRetryAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    アップロードに失敗した録画ファイルの再試行回数と待機時間をリセットし、直ちにバックアップを再試行させる。<br>
+    自動での再試行の上限回数に達したアップロードも、再び再試行の対象になる。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    reset_count = await RecordingBackup.filter(status='Failed').update(attempt_count=0, next_retry_at=None)
+    logging.info(f'[MaintenanceRouter][RecordingBackupsRetryAPI] Reset {reset_count} failed recording backup(s) for retry.')
+    recording_backup_task = RecordingBackupTask.getInstance()
+    if recording_backup_task is not None:
+        recording_backup_task.requestRun()
