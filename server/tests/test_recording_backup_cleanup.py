@@ -1,9 +1,11 @@
 import unittest
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 from app import schemas
+from app.constants import JST
 from app.routers import MaintenanceRouter
 from app.routers.MaintenanceRouter import (
     FindBackedUpRecordingsToCleanup,
@@ -15,7 +17,7 @@ def CreateConfig(*target_names: str, disabled: tuple[str, ...] = ()) -> Any:
     """ 指定した名前のバックアップ先を持つ設定の代用品を作る (disabled に含めた名前は無効) """
 
     targets = [SimpleNamespace(name=name, enabled=name not in disabled) for name in target_names]
-    return SimpleNamespace(backup=SimpleNamespace(targets=targets))
+    return SimpleNamespace(backup=SimpleNamespace(targets=targets, cleanup_older_than_days=90))
 
 
 def CreateRecordedProgram(video_id: int, file_hash: str, file_size: int = 1000) -> Any:
@@ -64,6 +66,17 @@ class FindBackedUpRecordingsToCleanupTest(unittest.IsolatedAsyncioTestCase):
              mock.patch.object(MaintenanceRouter, 'Config', return_value=CreateConfig('nas', 'r2', 'old', disabled=('old',))):
             result = await FindBackedUpRecordingsToCleanup()
         self.assertEqual([program.id for program in result], [1])
+
+    async def test_cleanup_age_comes_from_config(self) -> None:
+        # 放送からの経過日数は config.yaml の backup.cleanup_older_than_days から読む
+        config = CreateConfig('nas')
+        config.backup.cleanup_older_than_days = 30
+        with PatchDatabase([('nas', 'a')], [CreateRecordedProgram(1, 'a')]), \
+             mock.patch.object(MaintenanceRouter, 'Config', return_value=config):
+            await FindBackedUpRecordingsToCleanup()
+            threshold = MaintenanceRouter.RecordedProgram.filter.call_args.kwargs['start_time__lt']  # type: ignore[attr-defined]
+        elapsed = datetime.now(tz=JST) - threshold
+        self.assertAlmostEqual(elapsed.total_seconds(), timedelta(days=30).total_seconds(), delta=60)
 
     async def test_no_enabled_targets_means_nothing_to_delete(self) -> None:
         # 有効なバックアップ先がない場合は、何も削除しない

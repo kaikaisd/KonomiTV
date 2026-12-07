@@ -394,7 +394,8 @@
                     このボタンを押すと、次回の定期実行を待たずに直ちにバックアップを開始します。アップロードに失敗した録画ファイルも再試行します。<br>
                 </div>
                 <div class="settings__item-label mt-1">
-                    あわせて、放送から 3 か月 (90 日) 以上経ち、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを削除できます。<br>
+                    あわせて、放送から {{server_settings.backup.cleanup_older_than_days}} 日以上経ち、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを削除できます。<br>
+                    この日数は config.yaml の backup.cleanup_older_than_days で変更できます。<br>
                     削除する録画ファイルは、実行前に確認ダイアログで一覧表示されます。<br>
                 </div>
                 <div class="settings__item-label mt-1">

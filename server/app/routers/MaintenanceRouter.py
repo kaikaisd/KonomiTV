@@ -461,16 +461,11 @@ async def RecordingBackupsRetryAPI(
         recording_backup_task.requestRun()
 
 
-# 「今すぐバックアップ」で削除できる録画番組の、番組の放送開始からの経過日数 (約 3 か月)
-## この日数より前に放送され、かつ有効なすべてのバックアップ先へのアップロードが完了した録画番組だけを削除できる
-BACKED_UP_RECORDING_CLEANUP_AGE_DAYS = 90
-
-
 async def FindBackedUpRecordingsToCleanup() -> list[RecordedProgram]:
     """
     削除しても問題ない、バックアップ済みの古い録画番組を探す。
     次の条件をすべて満たす録画番組を、放送開始日時の古い順に返す。
-    - 番組の放送開始から BACKED_UP_RECORDING_CLEANUP_AGE_DAYS 日以上経っている
+    - 番組の放送開始から config.yaml の backup.cleanup_older_than_days 日 (既定は 90 日) 以上経っている
     - 録画が完了している (録画中ではない)
     - config.yaml の backup.targets で有効なすべてのバックアップ先へのアップロードが完了している
       (1 つでも未完了・失敗のバックアップ先があれば、ローカルにしかない可能性があるため対象外にする)
@@ -493,7 +488,8 @@ async def FindBackedUpRecordingsToCleanup() -> list[RecordedProgram]:
         completed_targets_by_hash.setdefault(str(file_hash), set()).add(str(target_name))
 
     # 放送開始から一定日数以上経った、録画が完了した録画番組を古い順に取得する
-    threshold = datetime.now(tz=JST) - timedelta(days=BACKED_UP_RECORDING_CLEANUP_AGE_DAYS)
+    ## 日数は config.yaml のホットリロードに追従するため、毎回読み直す
+    threshold = datetime.now(tz=JST) - timedelta(days=Config().backup.cleanup_older_than_days)
     recorded_programs = await RecordedProgram.filter(
         start_time__lt = threshold,
         recorded_video__status = 'Recorded',
@@ -516,14 +512,14 @@ async def RecordingBackupsCleanupCandidatesAPI(
 ):
     """
     「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧を取得する。<br>
-    放送開始から約 3 か月 (90 日) 以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組が対象になる。<br>
+    放送開始から config.yaml の backup.cleanup_older_than_days 日 (既定は 90 日) 以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組が対象になる。<br>
     設定画面では、削除する前にこの一覧を確認ダイアログで表示する。<br>
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
 
     recorded_programs = await FindBackedUpRecordingsToCleanup()
     return schemas.RecordingBackupCleanupCandidates(
-        older_than_days = BACKED_UP_RECORDING_CLEANUP_AGE_DAYS,
+        older_than_days = Config().backup.cleanup_older_than_days,
         total = len(recorded_programs),
         total_file_size = sum(recorded_program.recorded_video.file_size for recorded_program in recorded_programs),
         recorded_programs = [

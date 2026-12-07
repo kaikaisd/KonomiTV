@@ -184,7 +184,7 @@ class Maintenance {
 
     /**
      * 「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧を取得する
-     * (放送開始から約 3 か月以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組)
+     * (放送開始から config.yaml の backup.cleanup_older_than_days 日以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組)
      * @returns 削除できる録画番組の一覧 (取得に失敗した場合は null)
      */
     static async fetchRecordingBackupCleanupCandidates(): Promise<IRecordingBackupCleanupCandidates | null> {
