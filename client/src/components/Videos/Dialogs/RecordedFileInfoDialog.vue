@@ -35,6 +35,75 @@
                     </div>
                 </div>
                 <div class="text-subtitle-1 d-flex align-center font-weight-bold mt-3">
+                    <Icon icon="fluent:pulse-20-filled" width="24px" height="20px" />
+                    <span class="ml-2">録画品質</span>
+                </div>
+                <template v-if="hasPacketCounts">
+                    <div class="video-info__item">
+                        <div class="video-info__item-label">ドロップ</div>
+                        <div class="video-info__item-value" :class="{'video-info__item-value--warning': (program.recorded_video.packet_drop_count ?? 0) > 0}">
+                            {{formatCount(program.recorded_video.packet_drop_count)}}
+                        </div>
+                    </div>
+                    <div class="video-info__item">
+                        <div class="video-info__item-label">エラー</div>
+                        <div class="video-info__item-value" :class="{'video-info__item-value--warning': (program.recorded_video.packet_error_count ?? 0) > 0}">
+                            {{formatCount(program.recorded_video.packet_error_count)}}
+                        </div>
+                    </div>
+                    <div class="video-info__item">
+                        <div class="video-info__item-label">スクランブル</div>
+                        <div class="video-info__item-value" :class="{'video-info__item-value--warning': (program.recorded_video.packet_scramble_count ?? 0) > 0}">
+                            {{formatCount(program.recorded_video.packet_scramble_count)}}
+                        </div>
+                    </div>
+                    <div class="video-info__item" v-if="(recordingErrors?.resync_skipped_bytes ?? 0) > 0">
+                        <div class="video-info__item-label">同期外れ</div>
+                        <div class="video-info__item-value video-info__item-value--warning">
+                            {{Utils.formatBytes(recordingErrors!.resync_skipped_bytes!)}} を読み飛ばし
+                        </div>
+                    </div>
+                    <!-- PID (ストリーム) ごとの内訳: どのストリームでドロップが発生したかを示す -->
+                    <div class="video-info__item" v-if="recordingErrors !== null && recordingErrors.pids.length > 0">
+                        <div class="video-info__item-label">ストリーム別</div>
+                        <div class="video-info__item-value">
+                            <div class="video-info__pid-table-wrapper">
+                                <table class="video-info__pid-table">
+                                    <thead>
+                                        <tr>
+                                            <th>PID</th>
+                                            <th>種別</th>
+                                            <th class="text-right">パケット数</th>
+                                            <th class="text-right">ドロップ</th>
+                                            <th class="text-right">スクランブル</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr v-for="pid in recordingErrors.pids" :key="pid.pid"
+                                            :class="{'video-info__pid-table-row--warning': pid.drop > 0 || pid.scramble > 0}">
+                                            <td>0x{{pid.pid.toString(16).toUpperCase().padStart(4, '0')}}</td>
+                                            <td>{{pid.description !== '' ? pid.description : '-'}}</td>
+                                            <td class="text-right">{{pid.total.toLocaleString()}}</td>
+                                            <td class="text-right">{{pid.drop.toLocaleString()}}</td>
+                                            <td class="text-right">{{pid.scramble.toLocaleString()}}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="video-info__item" v-else-if="isLoadingRecordingErrors === true">
+                        <div class="video-info__item-label">ストリーム別</div>
+                        <div class="video-info__item-value">読み込み中...</div>
+                    </div>
+                </template>
+                <div class="video-info__item" v-else>
+                    <div class="video-info__item-label">ドロップ情報</div>
+                    <div class="video-info__item-value">
+                        なし (録画ファイルと同じフォルダに .err ファイルが見つかりませんでした)
+                    </div>
+                </div>
+                <div class="text-subtitle-1 d-flex align-center font-weight-bold mt-3">
                     <Icon icon="fluent:video-20-filled" width="24px" height="20px" />
                     <span class="ml-2">映像情報</span>
                 </div>
@@ -95,14 +164,47 @@
 </template>
 <script lang="ts" setup>
 
-import { IRecordedProgram } from '@/services/Videos';
+import { computed, ref, watch } from 'vue';
+
+import Videos, { IRecordedProgram, IRecordingErrors } from '@/services/Videos';
 import Utils, { ProgramUtils, dayjs } from '@/utils';
 
 // Props
-defineProps<{
+const props = defineProps<{
     program: IRecordedProgram;
     show: boolean;
 }>();
+
+// 録画時のドロップ・エラー・スクランブルの件数が記録されているか
+// (.err ファイルがなかった録画では、いずれも null になっている)
+const hasPacketCounts = computed(() => {
+    const recordedVideo = props.program.recorded_video;
+    return recordedVideo.packet_drop_count !== null ||
+        recordedVideo.packet_error_count !== null ||
+        recordedVideo.packet_scramble_count !== null;
+});
+
+// PID (ストリーム) ごとの内訳を含む、ドロップの詳細 (ダイアログを開いたときにサーバーから取得する)
+const recordingErrors = ref<IRecordingErrors | null>(null);
+// ドロップの詳細を取得中かどうか
+const isLoadingRecordingErrors = ref(false);
+
+// ダイアログが開かれたら、ドロップの詳細を取得する
+// 録画番組ごとに内容が異なるため、開くたびに取得し直す (.err ファイルの読み取りは軽い処理)
+watch(() => props.show, async (show) => {
+    if (show === false || hasPacketCounts.value === false) {
+        return;
+    }
+    recordingErrors.value = null;
+    isLoadingRecordingErrors.value = true;
+    recordingErrors.value = await Videos.fetchRecordingErrors(props.program.id);
+    isLoadingRecordingErrors.value = false;
+}, { immediate: true });
+
+// 件数を表示用の文字列に整形する (記録されていない場合は「不明」)
+const formatCount = (count: number | null): string => {
+    return count === null ? '不明' : `${count.toLocaleString()} 件`;
+};
 
 // Emits
 defineEmits<{
@@ -126,8 +228,45 @@ defineEmits<{
 
         &-value {
             flex-grow: 1;
+            min-width: 0;
             font-size: 14px;
             word-break: break-word;
+
+            &--warning {
+                color: rgb(var(--v-theme-warning));
+                font-weight: bold;
+            }
+        }
+    }
+
+    // PID (ストリーム) ごとの内訳の表 (スマートフォンでは横スクロールさせる)
+    &__pid-table-wrapper {
+        overflow-x: auto;
+    }
+    &__pid-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+
+        th, td {
+            padding: 4px 8px;
+            border-bottom: 1px solid rgb(var(--v-theme-background-lighten-2));
+        }
+        th {
+            color: rgb(var(--v-theme-text-darken-1));
+            font-weight: normal;
+            text-align: left;
+        }
+        th:first-child, td:first-child {
+            padding-left: 0;
+        }
+
+        // ドロップ・スクランブルが発生したストリームの行を強調する
+        &-row--warning td {
+            color: rgb(var(--v-theme-warning));
+            font-weight: bold;
         }
     }
 }

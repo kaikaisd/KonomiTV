@@ -256,6 +256,33 @@ class RecordedPrograms(BaseModel):
     total: int
     recorded_programs: list[RecordedProgram]
 
+# 録画時のドロップ・エラー・スクランブルの詳細 (録画ファイルと同じフォルダの .err ファイルから取得する)
+class RecordingErrors(BaseModel):
+    # .err ファイルが見つかり、読み取れたかどうか (False の場合、以降の値はすべて 0 / None / 空になる)
+    has_error_log: bool
+    # 全 PID のドロップ数の合計
+    drop_count: int
+    # 全 PID のエラーパケット数の合計 (EDCB の .err には記録されないため、不明な場合は None)
+    error_count: int | None
+    # 全 PID のスクランブルパケット数の合計
+    scramble_count: int
+    # 同期バイトを見失って読み飛ばしたバイト数 (KonomiTV が出力した .err 以外では None)
+    resync_skipped_bytes: int | None
+    # PID ごとの内訳 (PID の昇順)
+    pids: list[RecordingErrorsPID]
+
+class RecordingErrorsPID(BaseModel):
+    # PID
+    pid: int
+    # 受信したパケットの総数
+    total: int
+    # 連続性指標の不連続から検出したドロップ数
+    drop: int
+    # スクランブルが解除されていなかったパケット数
+    scramble: int
+    # ストリームの説明 (例: "MPEG2 VIDEO", "ECM"。記録されていない場合は空文字列)
+    description: str
+
 class OfflineVideoStreamMetadata(BaseModel):
     # 保存対象の録画番組 ID
     video_id: int

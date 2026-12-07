@@ -31,6 +31,7 @@ from app.metadata.ThumbnailGenerator import ThumbnailGenerator
 from app.metadata.TSInfoAnalyzer import TSInfoAnalyzer
 from app.models.RecordedProgram import RecordedProgram
 from app.models.User import User
+from app.recording.TSRecordingProcessor import ReadErrorLogDetails
 from app.routers.UsersRouter import GetCurrentAdminUser
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.JikkyoClient import JikkyoClient
@@ -785,6 +786,52 @@ async def VideoAPI(
     """
 
     return recorded_program
+
+
+@router.get(
+    '/{video_id}/recording-errors',
+    summary = '録画番組のドロップ詳細 API',
+    response_description = '録画時のドロップ・エラー・スクランブルの集計値と、PID (ストリーム) ごとの内訳。',
+    response_model = schemas.RecordingErrors,
+)
+async def VideoRecordingErrorsAPI(
+    recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+):
+    """
+    指定された録画番組の、録画時のドロップ・エラー・スクランブルの詳細を取得する。<br>
+    録画ファイルと同じフォルダにある .err ファイル (EDCB または KonomiTV の録画エンジンが出力したもの) を読み取り、
+    どのストリーム (映像・音声・字幕など) でドロップが発生したかを PID ごとに返す。<br>
+    .err ファイルがない場合は has_error_log が False になる。
+    """
+
+    # .err ファイルの読み取りは同期 I/O のため、ワーカースレッドで実行する
+    details = await asyncio.to_thread(ReadErrorLogDetails, pathlib.Path(recorded_program.recorded_video.file_path))
+    if details is None:
+        return schemas.RecordingErrors(
+            has_error_log = False,
+            drop_count = 0,
+            error_count = None,
+            scramble_count = 0,
+            resync_skipped_bytes = None,
+            pids = [],
+        )
+    return schemas.RecordingErrors(
+        has_error_log = True,
+        drop_count = details.summary.drop_count,
+        error_count = details.summary.error_count,
+        scramble_count = details.summary.scramble_count,
+        resync_skipped_bytes = details.resync_skipped_bytes,
+        pids = [
+            schemas.RecordingErrorsPID(
+                pid = pid.pid,
+                total = pid.total,
+                drop = pid.drop,
+                scramble = pid.scramble,
+                description = pid.description,
+            )
+            for pid in details.pids
+        ],
+    )
 
 
 @router.get(

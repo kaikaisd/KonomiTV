@@ -251,6 +251,36 @@ export interface IRecordedPrograms {
     recorded_programs: IRecordedProgram[];
 }
 
+/** 録画時のドロップ・エラー・スクランブルの詳細を表すインターフェース (録画ファイルと同じフォルダの .err ファイルから取得する) */
+export interface IRecordingErrors {
+    /** .err ファイルが見つかり、読み取れたかどうか (false の場合、以降の値はすべて 0 / null / 空になる) */
+    has_error_log: boolean;
+    /** 全 PID のドロップ数の合計 */
+    drop_count: number;
+    /** 全 PID のエラーパケット数の合計 (EDCB の .err には記録されないため、不明な場合は null) */
+    error_count: number | null;
+    /** 全 PID のスクランブルパケット数の合計 */
+    scramble_count: number;
+    /** 同期バイトを見失って読み飛ばしたバイト数 (KonomiTV が出力した .err 以外では null) */
+    resync_skipped_bytes: number | null;
+    /** PID ごとの内訳 (PID の昇順) */
+    pids: IRecordingErrorsPID[];
+}
+
+/** 録画時のドロップ・スクランブルの PID ごとの内訳を表すインターフェース */
+export interface IRecordingErrorsPID {
+    /** PID */
+    pid: number;
+    /** 受信したパケットの総数 */
+    total: number;
+    /** 連続性指標の不連続から検出したドロップ数 */
+    drop: number;
+    /** スクランブルが解除されていなかったパケット数 */
+    scramble: number;
+    /** ストリームの説明 (例: "MPEG2 VIDEO", "ECM"。記録されていない場合は空文字列) */
+    description: string;
+}
+
 /** ディスクごとのストレージ使用状況を表すインターフェース */
 export interface IFolderStorageInfo {
     /** 同一ディスク上にある録画フォルダのパス一覧 */
@@ -411,6 +441,26 @@ class Videos {
         // エラー処理
         if (response.type === 'error') {
             APIClient.showGenericError(response, '録画番組情報を取得できませんでした。');
+            return null;
+        }
+
+        return response.data;
+    }
+
+
+    /**
+     * 録画時のドロップ・エラー・スクランブルの詳細 (PID ごとの内訳を含む) を取得する
+     * @param video_id 録画番組の ID
+     * @returns ドロップの詳細 (取得に失敗した場合は null)
+     */
+    static async fetchRecordingErrors(video_id: number): Promise<IRecordingErrors | null> {
+
+        // API リクエストを実行
+        const response = await APIClient.get<IRecordingErrors>(`/videos/${video_id}/recording-errors`);
+
+        // エラー処理
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, '録画時のドロップの詳細を取得できませんでした。');
             return null;
         }
 
