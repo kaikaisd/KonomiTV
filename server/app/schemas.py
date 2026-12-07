@@ -1148,3 +1148,43 @@ class RecordingBackups(BaseModel):
     """録画ファイルのアップロード状況の一覧"""
     total: int
     recording_backups: list[RecordingBackup]
+
+class RecordingBackupCleanupCandidates(BaseModel):
+    """「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧"""
+    # 削除の対象とする、番組の放送開始からの経過日数 (この日数より前に放送された番組が対象)
+    older_than_days: int
+    # 対象の録画番組の件数
+    total: int
+    # 対象の録画ファイルの合計サイズ (バイト)
+    total_file_size: int
+    # 対象の録画番組 (放送開始日時の古い順)
+    recorded_programs: list[RecordingBackupCleanupCandidate]
+
+class RecordingBackupCleanupCandidate(BaseModel):
+    """削除できるバックアップ済みの録画番組"""
+    # 録画番組の ID
+    id: int
+    # 番組タイトル
+    title: str
+    # 番組の放送開始日時
+    start_time: datetime
+    # 録画ファイルのパス
+    file_path: str
+    # 録画ファイルのサイズ (バイト)
+    file_size: int
+
+class RecordingBackupRunRequest(BaseModel):
+    """「今すぐバックアップ」のリクエスト"""
+    # バックアップの開始と同時に削除する録画番組の ID
+    ## 確認ダイアログで表示した RecordingBackupCleanupCandidates の中から、ユーザーが削除を承認したもの
+    ## サーバー側で削除の条件を満たすか改めて確認し、満たさないものは削除しない
+    delete_video_ids: list[int] = []
+
+class RecordingBackupRunResult(BaseModel):
+    """「今すぐバックアップ」の実行結果"""
+    # 削除した録画番組の件数
+    deleted_count: int
+    # 削除した録画ファイルの合計サイズ (バイト)
+    deleted_file_size: int
+    # 削除に失敗した、または削除の条件を満たさなくなっていたため削除しなかった録画番組の件数
+    skipped_count: int

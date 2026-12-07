@@ -394,13 +394,17 @@
                     このボタンを押すと、次回の定期実行を待たずに直ちにバックアップを開始します。アップロードに失敗した録画ファイルも再試行します。<br>
                 </div>
                 <div class="settings__item-label mt-1">
+                    あわせて、放送から 3 か月 (90 日) 以上経ち、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを削除できます。<br>
+                    削除する録画ファイルは、実行前に確認ダイアログで一覧表示されます。<br>
+                </div>
+                <div class="settings__item-label mt-1">
                     アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。<br>
                     <strong v-if="has_enabled_backup_targets === false">有効なバックアップ先が設定されていないため、現在は利用できません。</strong>
                 </div>
             </div>
             <v-btn class="settings__save-button mt-5" color="background-lighten-2" variant="flat"
                 :disabled="has_enabled_backup_targets === false" :loading="is_requesting_recording_backup"
-                @click="runRecordingBackup()">
+                @click="startRecordingBackup()">
                 <Icon icon="fluent:cloud-arrow-up-20-regular" height="20px" />
                 <span class="ml-2">今すぐバックアップ</span>
             </v-btn>
@@ -435,6 +439,50 @@
             </v-btn>
         </div>
         <AccountManageSettings :modelValue="account_manage_settings_modal" @update:modelValue="account_manage_settings_modal = $event" />
+        <!-- 「今すぐバックアップ」で、バックアップ済みの古い録画ファイルを削除するかを確認するダイアログ -->
+        <v-dialog v-model="show_backup_cleanup_dialog" max-width="750" scrollable>
+            <v-card v-if="backup_cleanup_candidates !== null">
+                <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
+                    バックアップ済みの古い録画ファイルを削除しますか？
+                </v-card-title>
+                <v-card-text class="pt-2 pb-0">
+                    <div class="mb-3">
+                        放送から {{backup_cleanup_candidates.older_than_days}} 日以上経ち、有効なすべてのバックアップ先へのバックアップが完了した
+                        録画ファイルが <strong>{{backup_cleanup_candidates.total.toLocaleString()}} 件
+                        ({{Utils.formatBytes(backup_cleanup_candidates.total_file_size)}})</strong> あります。
+                    </div>
+                    <div class="backup-cleanup-list mb-4">
+                        <div class="backup-cleanup-list__item" v-for="candidate in backup_cleanup_candidates.recorded_programs" :key="candidate.id">
+                            <div class="backup-cleanup-list__item-title">{{candidate.title}}</div>
+                            <div class="backup-cleanup-list__item-meta">
+                                {{Utils.apply28HourClock(dayjs(candidate.start_time).format('YYYY/MM/DD (dd) HH:mm'))}}
+                                ・{{Utils.formatBytes(candidate.file_size)}}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="text-error-lighten-1 font-weight-bold">
+                        削除すると、これらの録画ファイルに関連するすべてのデータ (サムネイル / .ts.program.txt / .ts.err を含む) が KonomiTV から削除されます。<br>
+                        バックアップ先のファイルは削除されませんが、元に戻すことはできません。
+                    </div>
+                </v-card-text>
+                <v-card-actions class="pt-4 px-6 pb-6 flex-wrap">
+                    <v-spacer />
+                    <v-btn color="text" variant="text" @click="show_backup_cleanup_dialog = false">
+                        <Icon icon="fluent:dismiss-16-filled" width="18px" height="18px" />
+                        <span class="ml-1">キャンセル</span>
+                    </v-btn>
+                    <v-btn color="text" variant="text" @click="runRecordingBackup([])">
+                        <Icon icon="fluent:cloud-arrow-up-20-regular" width="18px" height="18px" />
+                        <span class="ml-1">削除せずにバックアップ</span>
+                    </v-btn>
+                    <v-btn class="px-3" color="error" variant="flat"
+                        @click="runRecordingBackup(backup_cleanup_candidates.recorded_programs.map((candidate) => candidate.id))">
+                        <Icon icon="fluent:delete-16-regular" width="18px" height="18px" />
+                        <span class="ml-1">{{backup_cleanup_candidates.total.toLocaleString()}} 件を削除してバックアップ</span>
+                    </v-btn>
+                </v-card-actions>
+            </v-card>
+        </v-dialog>
         <ServerLogDialog :modelValue="server_log_dialog" @update:modelValue="server_log_dialog = $event" />
     </SettingsBase>
 </template>
@@ -445,11 +493,11 @@ import { computed, ref } from 'vue';
 import AccountManageSettings from '@/components/Settings/AccountManageSettings.vue';
 import ServerLogDialog from '@/components/Settings/ServerLogDialog.vue';
 import Message from '@/message';
-import Maintenance from '@/services/Maintenance';
+import Maintenance, { IRecordingBackupCleanupCandidates } from '@/services/Maintenance';
 import Settings, { IServerSettings, IServerSettingsDefault } from '@/services/Settings';
 import Version from '@/services/Version';
 import useUserStore from '@/stores/UserStore';
-import Utils from '@/utils';
+import Utils, { dayjs } from '@/utils';
 import SettingsBase from '@/views/Settings/Base.vue';
 
 // フォームを小さくするかどうか
@@ -585,17 +633,52 @@ const has_enabled_backup_targets = computed(() => server_settings.value.backup.t
 // 「今すぐバックアップ」のリクエスト中かどうか
 const is_requesting_recording_backup = ref(false);
 
-// 録画ファイルのバックアップを直ちに開始する関数
-async function runRecordingBackup() {
+// 「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧
+const backup_cleanup_candidates = ref<IRecordingBackupCleanupCandidates | null>(null);
+// バックアップ済みの古い録画ファイルを削除するかを確認するダイアログの表示状態
+const show_backup_cleanup_dialog = ref(false);
+
+// 「今すぐバックアップ」ボタンが押されたときの処理
+// 削除できるバックアップ済みの古い録画番組があれば、確認ダイアログを表示してから実行する
+async function startRecordingBackup() {
     is_requesting_recording_backup.value = true;
-    const result = await Maintenance.runRecordingBackup();
+    const candidates = await Maintenance.fetchRecordingBackupCleanupCandidates();
     is_requesting_recording_backup.value = false;
-    if (result === true) {
-        Message.success(
-            '録画ファイルのバックアップを開始しました。\n' +
-            'アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。'
-        );
+    if (candidates === null) {
+        return;
     }
+    // 削除できる録画番組がなければ、確認せずにバックアップだけを開始する
+    if (candidates.total === 0) {
+        await runRecordingBackup([]);
+        return;
+    }
+    backup_cleanup_candidates.value = candidates;
+    show_backup_cleanup_dialog.value = true;
+}
+
+// 録画ファイルのバックアップを直ちに開始する関数
+// delete_video_ids には、確認ダイアログで削除を承認した録画番組の ID を渡す
+async function runRecordingBackup(delete_video_ids: number[]) {
+    show_backup_cleanup_dialog.value = false;
+    is_requesting_recording_backup.value = true;
+    if (delete_video_ids.length > 0) {
+        Message.show(`バックアップ済みの録画ファイルを ${delete_video_ids.length.toLocaleString()} 件削除しています...`);
+    }
+    const result = await Maintenance.runRecordingBackup(delete_video_ids);
+    is_requesting_recording_backup.value = false;
+    if (result === null) {
+        return;
+    }
+    let message = '録画ファイルのバックアップを開始しました。\n' +
+        'アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。';
+    if (delete_video_ids.length > 0) {
+        message += `\nバックアップ済みの録画ファイルを ${result.deleted_count.toLocaleString()} 件 ` +
+            `(${Utils.formatBytes(result.deleted_file_size)}) 削除しました。`;
+        if (result.skipped_count > 0) {
+            message += `\n${result.skipped_count.toLocaleString()} 件は、条件を満たさなくなっていたか削除に失敗したため削除していません。`;
+        }
+    }
+    Message.success(message);
 }
 
 // バックグラウンド解析タスクを開始する関数
@@ -637,3 +720,34 @@ async function shutdownServer() {
 
 </script>
 
+<style lang="scss" scoped>
+
+// 「今すぐバックアップ」で削除するバックアップ済みの録画ファイルの一覧
+.backup-cleanup-list {
+    max-height: 280px;
+    overflow-y: auto;
+    padding: 4px 12px;
+    border-radius: 8px;
+    background: rgb(var(--v-theme-background-lighten-1));
+
+    &__item {
+        padding: 6px 0;
+        border-bottom: 1px solid rgb(var(--v-theme-background-lighten-2));
+        &:last-child {
+            border-bottom: none;
+        }
+
+        &-title {
+            font-size: 14px;
+            font-weight: bold;
+            word-break: break-word;
+        }
+        &-meta {
+            margin-top: 2px;
+            color: rgb(var(--v-theme-text-darken-1));
+            font-size: 12.5px;
+        }
+    }
+}
+
+</style>

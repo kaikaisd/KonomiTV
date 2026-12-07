@@ -6,6 +6,43 @@ import APIClient from '@/services/APIClient';
 import Utils from '@/utils';
 
 
+/** 「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧を表すインターフェース */
+export interface IRecordingBackupCleanupCandidates {
+    /** 削除の対象とする、番組の放送開始からの経過日数 (この日数より前に放送された番組が対象) */
+    older_than_days: number;
+    /** 対象の録画番組の件数 */
+    total: number;
+    /** 対象の録画ファイルの合計サイズ (バイト) */
+    total_file_size: number;
+    /** 対象の録画番組 (放送開始日時の古い順) */
+    recorded_programs: IRecordingBackupCleanupCandidate[];
+}
+
+/** 削除できるバックアップ済みの録画番組を表すインターフェース */
+export interface IRecordingBackupCleanupCandidate {
+    /** 録画番組の ID */
+    id: number;
+    /** 番組タイトル */
+    title: string;
+    /** 番組の放送開始日時 */
+    start_time: string;
+    /** 録画ファイルのパス */
+    file_path: string;
+    /** 録画ファイルのサイズ (バイト) */
+    file_size: number;
+}
+
+/** 「今すぐバックアップ」の実行結果を表すインターフェース */
+export interface IRecordingBackupRunResult {
+    /** 削除した録画番組の件数 */
+    deleted_count: number;
+    /** 削除した録画ファイルの合計サイズ (バイト) */
+    deleted_file_size: number;
+    /** 削除に失敗した、または削除の条件を満たさなくなっていたため削除しなかった録画番組の件数 */
+    skipped_count: number;
+}
+
+
 class Maintenance {
 
     /**
@@ -146,15 +183,41 @@ class Maintenance {
 
 
     /**
+     * 「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧を取得する
+     * (放送開始から約 3 か月以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組)
+     * @returns 削除できる録画番組の一覧 (取得に失敗した場合は null)
+     */
+    static async fetchRecordingBackupCleanupCandidates(): Promise<IRecordingBackupCleanupCandidates | null> {
+
+        // API リクエストを実行
+        const response = await APIClient.get<IRecordingBackupCleanupCandidates>('/maintenance/recording-backups/cleanup-candidates');
+
+        // エラー処理
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, 'バックアップ済みの録画番組の一覧を取得できませんでした。');
+            return null;
+        }
+
+        return response.data;
+    }
+
+
+    /**
      * 次回の定期実行を待たずに、録画ファイルのバックアップを直ちに実行させる
      * (アップロードに失敗した録画ファイルも再試行の対象に含める)
      * サーバー側では実行を要求するだけで、アップロードの完了は待たない
-     * @returns バックアップの実行を要求できた場合は true、失敗した場合は false
+     * @param delete_video_ids 同時に削除する、バックアップ済みの古い録画番組の ID (確認ダイアログで削除を承認したもの)
+     * @returns 実行結果 (失敗した場合は null)
      */
-    static async runRecordingBackup(): Promise<boolean> {
+    static async runRecordingBackup(delete_video_ids: number[] = []): Promise<IRecordingBackupRunResult | null> {
 
         // API リクエストを実行
-        const response = await APIClient.post('/maintenance/recording-backups/run');
+        // 多数の録画ファイルを削除する場合に備え、タイムアウトを長めにする
+        const response = await APIClient.post<IRecordingBackupRunResult>('/maintenance/recording-backups/run', {
+            delete_video_ids: delete_video_ids,
+        }, {
+            timeout: 10 * 60 * 1000,
+        });
 
         // エラー処理
         if (response.type === 'error') {
@@ -169,10 +232,10 @@ class Maintenance {
                     APIClient.showGenericError(response, '録画ファイルのバックアップを開始できませんでした。');
                     break;
             }
-            return false;
+            return null;
         }
 
-        return true;
+        return response.data;
     }
 
 

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections.abc import Coroutine
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 
 import anyio
@@ -21,6 +22,7 @@ from app import logging, schemas
 from app.backup.RecordingBackupTask import RecordingBackupTask
 from app.config import Config
 from app.constants import (
+    JST,
     KONOMITV_ACCESS_LOG_PATH,
     KONOMITV_SERVER_LOG_PATH,
     RESTART_REQUIRED_LOCK_PATH,
@@ -37,6 +39,7 @@ from app.models.RecordedVideo import RecordedVideo
 from app.models.RecordingBackup import RecordingBackup
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
+from app.routers.VideosRouter import VideoDeleteAPI
 
 
 # ルーター
@@ -458,18 +461,99 @@ async def RecordingBackupsRetryAPI(
         recording_backup_task.requestRun()
 
 
+# 「今すぐバックアップ」で削除できる録画番組の、番組の放送開始からの経過日数 (約 3 か月)
+## この日数より前に放送され、かつ有効なすべてのバックアップ先へのアップロードが完了した録画番組だけを削除できる
+BACKED_UP_RECORDING_CLEANUP_AGE_DAYS = 90
+
+
+async def FindBackedUpRecordingsToCleanup() -> list[RecordedProgram]:
+    """
+    削除しても問題ない、バックアップ済みの古い録画番組を探す。
+    次の条件をすべて満たす録画番組を、放送開始日時の古い順に返す。
+    - 番組の放送開始から BACKED_UP_RECORDING_CLEANUP_AGE_DAYS 日以上経っている
+    - 録画が完了している (録画中ではない)
+    - config.yaml の backup.targets で有効なすべてのバックアップ先へのアップロードが完了している
+      (1 つでも未完了・失敗のバックアップ先があれば、ローカルにしかない可能性があるため対象外にする)
+
+    Returns:
+        list[RecordedProgram]: 削除できる録画番組 (recorded_video と channel を取得済み)。有効なバックアップ先がない場合は空
+    """
+
+    # 有効なバックアップ先が 1 つもない場合は、どの録画もバックアップされていないとみなす
+    enabled_target_names = {target.name for target in Config().backup.targets if target.enabled is True}
+    if len(enabled_target_names) == 0:
+        return []
+
+    # 録画ファイルのハッシュごとに、アップロードが完了したバックアップ先の名前を集める
+    completed_targets_by_hash: dict[str, set[str]] = {}
+    for target_name, file_hash in await RecordingBackup.filter(
+        status = 'Completed',
+        target_name__in = list(enabled_target_names),
+    ).values_list('target_name', 'file_hash'):
+        completed_targets_by_hash.setdefault(str(file_hash), set()).add(str(target_name))
+
+    # 放送開始から一定日数以上経った、録画が完了した録画番組を古い順に取得する
+    threshold = datetime.now(tz=JST) - timedelta(days=BACKED_UP_RECORDING_CLEANUP_AGE_DAYS)
+    recorded_programs = await RecordedProgram.filter(
+        start_time__lt = threshold,
+        recorded_video__status = 'Recorded',
+    ).select_related('recorded_video', 'channel').order_by('start_time')
+
+    # 有効なすべてのバックアップ先へのアップロードが完了しているものだけを残す
+    return [
+        recorded_program for recorded_program in recorded_programs
+        if enabled_target_names <= completed_targets_by_hash.get(recorded_program.recorded_video.file_hash, set())
+    ]
+
+
+@router.get(
+    '/recording-backups/cleanup-candidates',
+    summary = 'バックアップ済みの古い録画番組の一覧取得 API',
+    response_model = schemas.RecordingBackupCleanupCandidates,
+)
+async def RecordingBackupsCleanupCandidatesAPI(
+    current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+):
+    """
+    「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧を取得する。<br>
+    放送開始から約 3 か月 (90 日) 以上経ち、有効なすべてのバックアップ先へのアップロードが完了した録画番組が対象になる。<br>
+    設定画面では、削除する前にこの一覧を確認ダイアログで表示する。<br>
+    JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
+    """
+
+    recorded_programs = await FindBackedUpRecordingsToCleanup()
+    return schemas.RecordingBackupCleanupCandidates(
+        older_than_days = BACKED_UP_RECORDING_CLEANUP_AGE_DAYS,
+        total = len(recorded_programs),
+        total_file_size = sum(recorded_program.recorded_video.file_size for recorded_program in recorded_programs),
+        recorded_programs = [
+            schemas.RecordingBackupCleanupCandidate(
+                id = recorded_program.id,
+                title = recorded_program.title,
+                start_time = recorded_program.start_time,
+                file_path = recorded_program.recorded_video.file_path,
+                file_size = recorded_program.recorded_video.file_size,
+            )
+            for recorded_program in recorded_programs
+        ],
+    )
+
+
 @router.post(
     '/recording-backups/run',
     summary = '録画ファイルの即時バックアップ API',
-    status_code = status.HTTP_204_NO_CONTENT,
+    response_model = schemas.RecordingBackupRunResult,
 )
 async def RecordingBackupsRunAPI(
     current_user: Annotated[User, Depends(GetCurrentAdminUser)],
+    run_request: schemas.RecordingBackupRunRequest | None = None,
 ):
     """
     次回の定期実行 (config.yaml の backup.check_interval_minutes) を待たずに、録画ファイルのバックアップを直ちに実行させる。<br>
     アップロードに失敗した録画ファイルも、再試行回数と待機時間をリセットして再試行の対象に含める。<br>
     既にバックアップを実行中の場合は、実行中の処理が終わった直後にもう一度実行する。<br>
+    delete_video_ids に録画番組の ID を指定すると、バックアップ済みの古い録画番組 (録画番組の一覧取得 API で返されるもの) を削除する。
+    指定された ID でも、削除の条件を満たさなくなっていれば削除しない。不可逆な処理であるため、慎重に実行すること。<br>
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
 
@@ -490,6 +574,44 @@ async def RecordingBackupsRunAPI(
             detail = 'Recording backup task is not running',
         )
 
+    # 確認ダイアログで承認された、バックアップ済みの古い録画番組を削除する
+    ## 確認ダイアログを表示してから時間が経っている可能性があるため、削除の条件を満たすかをここで改めて確認する
+    ## 条件を満たすものだけを削除し、それ以外 (新たに失敗したバックアップ先がある、既に削除済みなど) は削除しない
+    deleted_count = 0
+    deleted_file_size = 0
+    skipped_count = 0
+    delete_video_ids = set(run_request.delete_video_ids) if run_request is not None else set()
+    if len(delete_video_ids) > 0:
+        cleanup_candidates = {
+            recorded_program.id: recorded_program
+            for recorded_program in await FindBackedUpRecordingsToCleanup()
+        }
+        for video_id in sorted(delete_video_ids):
+            recorded_program = cleanup_candidates.get(video_id)
+            if recorded_program is None:
+                logging.warning(
+                    f'[MaintenanceRouter][RecordingBackupsRunAPI] Skipped deleting video {video_id} '
+                    'because it no longer meets the cleanup conditions.'
+                )
+                skipped_count += 1
+                continue
+            # 録画番組の削除は、録画番組の削除 API と同じ処理 (DB・サムネイル・補助ファイル・録画ファイル本体の削除) で行う
+            ## 1 件の削除に失敗しても、残りの削除とバックアップの実行は続ける
+            try:
+                await VideoDeleteAPI(recorded_program=recorded_program, current_user=current_user)
+            except HTTPException as ex:
+                logging.error(
+                    f'[MaintenanceRouter][RecordingBackupsRunAPI] Failed to delete backed up video {video_id}: {ex.detail}'
+                )
+                skipped_count += 1
+                continue
+            deleted_count += 1
+            deleted_file_size += recorded_program.recorded_video.file_size
+        logging.info(
+            f'[MaintenanceRouter][RecordingBackupsRunAPI] Deleted {deleted_count} backed up recording(s) '
+            f'({deleted_file_size / 1024 / 1024 / 1024:.1f} GiB). Skipped: {skipped_count}.'
+        )
+
     # 「今すぐバックアップ」なので、失敗したアップロードも待機時間を待たずに再試行させる
     reset_count = await RecordingBackup.filter(status='Failed').update(attempt_count=0, next_retry_at=None)
     logging.info(
@@ -497,3 +619,9 @@ async def RecordingBackupsRunAPI(
         f'[is_running: {recording_backup_task.is_running}, reset_failed: {reset_count}]'
     )
     recording_backup_task.requestRun()
+
+    return schemas.RecordingBackupRunResult(
+        deleted_count = deleted_count,
+        deleted_file_size = deleted_file_size,
+        skipped_count = skipped_count,
+    )
