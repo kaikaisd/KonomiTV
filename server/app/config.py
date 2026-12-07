@@ -502,6 +502,9 @@ class _ServerSettingsBackup(BaseModel):
     targets: list[ServerSettingsBackupTarget] = []
     # バックアップが必要な録画ファイルを確認する間隔 (分)
     check_interval_minutes: Annotated[int, Field(ge=1, le=1440)] = 10
+    # 設定画面の「今すぐバックアップ」で削除できる録画の、放送からの経過日数
+    # この日数以上前に放送され、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを、確認ダイアログで承認した上で削除できる
+    cleanup_older_than_days: Annotated[int, Field(ge=1, le=36500)] = 90
 
     @field_validator('targets')
     @classmethod

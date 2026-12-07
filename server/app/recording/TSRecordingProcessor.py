@@ -581,6 +581,46 @@ class TSRecordingProcessor:
 ERROR_LOG_PID_LINE_PATTERN = re.compile(r'PID:\s*0x[0-9A-Fa-f]+\s+Total:\s*\d+\s+Drop:\s*(\d+)\s+Scramble:\s*(\d+)')
 # KonomiTV が独自に追記するエラーパケット数の行
 ERROR_LOG_TRANSPORT_ERROR_LINE_PATTERN = re.compile(r'^TransportError:\s*(\d+)', re.MULTILINE)
+# KonomiTV が独自に追記する、同期バイトを見失って読み飛ばしたバイト数の行
+ERROR_LOG_RESYNC_SKIPPED_BYTES_LINE_PATTERN = re.compile(r'^ResyncSkippedBytes:\s*(\d+)', re.MULTILINE)
+# .err ファイルの PID ごとの行を、PID・パケット総数・ドロップ数・スクランブル数・ストリームの説明に分解する正規表現
+## 説明 (例: "MPEG2 VIDEO", "ECM") は行末までの任意の文字列で、ない場合もある
+ERROR_LOG_PID_DETAIL_LINE_PATTERN = re.compile(
+    r'^PID:\s*0x([0-9A-Fa-f]+)\s+Total:\s*(\d+)\s+Drop:\s*(\d+)\s+Scramble:\s*(\d+)[ \t]*(.*?)\s*$',
+    re.MULTILINE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingErrorLogPID:
+    """
+    .err ファイルに記録された、1 つの PID のドロップ・スクランブルの集計値。
+    """
+
+    # PID
+    pid: int
+    # 受信したパケットの総数
+    total: int
+    # 連続性指標の不連続から検出したドロップ数
+    drop: int
+    # スクランブルが解除されていなかったパケット数
+    scramble: int
+    # ストリームの説明 (例: "MPEG2 VIDEO", "ECM"。記録されていない場合は空文字列)
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingErrorLogDetails:
+    """
+    .err ファイルに記録された、録画全体の集計値と PID ごとの内訳。
+    """
+
+    # 録画全体の集計値
+    summary: RecordingErrorSummary
+    # 同期バイトを見失って読み飛ばしたバイト数 (KonomiTV が出力した .err 以外では None)
+    resync_skipped_bytes: int | None
+    # PID ごとの内訳 (PID の昇順)
+    pids: list[RecordingErrorLogPID]
 
 
 def GetErrorLogPath(recorded_file_path: Path) -> Path:
@@ -632,4 +672,55 @@ def ReadErrorLog(recorded_file_path: Path) -> RecordingErrorSummary | None:
         drop_count = drop_count,
         error_count = int(transport_error_match.group(1)) if transport_error_match is not None else None,
         scramble_count = scramble_count,
+    )
+
+
+def ReadErrorLogDetails(recorded_file_path: Path) -> RecordingErrorLogDetails | None:
+    """
+    録画ファイルに対応する .err ファイル (EDCB または KonomiTV が出力したもの) を読み、録画全体の集計値と PID ごとの内訳を返す。
+    録画ファイル情報のダイアログで、どのストリームでドロップが発生したかを表示するために使う。
+
+    Args:
+        recorded_file_path (Path): 録画ファイルのパス
+
+    Returns:
+        RecordingErrorLogDetails | None: 集計値と内訳 (.err ファイルがない・読めない・形式が異なる場合は None)
+    """
+
+    error_log_path = GetErrorLogPath(recorded_file_path)
+    try:
+        # EDCB の .err は Shift_JIS で書かれていることがあるため、UTF-8 として読めない場合は Shift_JIS (CP932) として読む
+        raw = error_log_path.read_bytes()
+    except OSError:
+        return None
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        text = raw.decode('cp932', errors='replace')
+
+    # PID ごとの行を分解する
+    pids: list[RecordingErrorLogPID] = []
+    for match in ERROR_LOG_PID_DETAIL_LINE_PATTERN.finditer(text):
+        pids.append(RecordingErrorLogPID(
+            pid = int(match.group(1), 16),
+            total = int(match.group(2)),
+            drop = int(match.group(3)),
+            scramble = int(match.group(4)),
+            description = match.group(5),
+        ))
+
+    # PID ごとの行が 1 行もない場合は、想定外の形式のファイルとみなす
+    if len(pids) == 0:
+        return None
+
+    transport_error_match = ERROR_LOG_TRANSPORT_ERROR_LINE_PATTERN.search(text)
+    resync_skipped_bytes_match = ERROR_LOG_RESYNC_SKIPPED_BYTES_LINE_PATTERN.search(text)
+    return RecordingErrorLogDetails(
+        summary = RecordingErrorSummary(
+            drop_count = sum(pid.drop for pid in pids),
+            error_count = int(transport_error_match.group(1)) if transport_error_match is not None else None,
+            scramble_count = sum(pid.scramble for pid in pids),
+        ),
+        resync_skipped_bytes = int(resync_skipped_bytes_match.group(1)) if resync_skipped_bytes_match is not None else None,
+        pids = sorted(pids, key=lambda pid: pid.pid),
     )

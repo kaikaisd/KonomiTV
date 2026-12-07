@@ -6,6 +6,7 @@ from app.recording.TSRecordingProcessor import (
     TS_PACKET_SIZE,
     CalculateCRC32MPEG2,
     ReadErrorLog,
+    ReadErrorLogDetails,
     TSRecordingProcessor,
 )
 
@@ -202,6 +203,56 @@ class TSRecordingProcessorTest(unittest.TestCase):
         self.assertEqual(summary.drop_count, 14)
         self.assertIsNone(summary.error_count)
         self.assertEqual(summary.scramble_count, 3)
+
+
+    def test_error_log_details_round_trip(self) -> None:
+        """書き出した .err ファイルから、PID ごとの内訳と KonomiTV 独自の行を読み戻せることを検証する。"""
+
+        processor = TSRecordingProcessor()
+        processor.process(
+            build_packet(VIDEO_PID, b'', 0) + build_packet(VIDEO_PID, b'', 3) +
+            build_packet(AUDIO_PID, b'', 0, scrambled=True),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            recorded_file_path = Path(temp_dir) / 'test.m2ts'
+            processor.writeErrorLog(Path(temp_dir) / 'test.m2ts.err')
+            details = ReadErrorLogDetails(recorded_file_path)
+            self.assertIsNone(ReadErrorLogDetails(Path(temp_dir) / 'missing.m2ts'))
+        assert details is not None
+        self.assertEqual(details.summary.drop_count, 1)
+        self.assertEqual(details.summary.error_count, 0)
+        self.assertEqual(details.summary.scramble_count, 1)
+        self.assertEqual(details.resync_skipped_bytes, 0)
+        self.assertEqual([(pid.pid, pid.total, pid.drop, pid.scramble) for pid in details.pids], [
+            (VIDEO_PID, 2, 1, 0),
+            (AUDIO_PID, 1, 0, 1),
+        ])
+
+    def test_error_log_details_reads_shift_jis_edcb_log(self) -> None:
+        """Shift_JIS で書かれた EDCB の .err ファイルから、PID ごとの説明を含めて読めることを検証する。"""
+
+        edcb_error_log = (
+            'PID: 0x0110  Total:   123456  Drop:         2  Scramble:         0  MPEG2 AAC\r\n'
+            'PID: 0x0100  Total:  9876543  Drop:        12  Scramble:         3  MPEG2 VIDEO\r\n'
+            'PID: 0x0130  Total:      120  Drop:         0  Scramble:         0  字幕\r\n'
+            'PID: 0x0000  Total:     4590  Drop:         0  Scramble:         0\r\n'
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            recorded_file_path = Path(temp_dir) / 'edcb.ts'
+            (Path(temp_dir) / 'edcb.ts.err').write_bytes(edcb_error_log.encode('cp932'))
+            details = ReadErrorLogDetails(recorded_file_path)
+        assert details is not None
+        self.assertEqual(details.summary.drop_count, 14)
+        self.assertIsNone(details.summary.error_count)
+        self.assertEqual(details.summary.scramble_count, 3)
+        self.assertIsNone(details.resync_skipped_bytes)
+        # PID の昇順に並び、説明のない行は空文字列になる
+        self.assertEqual([(pid.pid, pid.description) for pid in details.pids], [
+            (0x0000, ''),
+            (0x0100, 'MPEG2 VIDEO'),
+            (0x0110, 'MPEG2 AAC'),
+            (0x0130, '字幕'),
+        ])
 
 
 if __name__ == '__main__':

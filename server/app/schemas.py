@@ -256,6 +256,33 @@ class RecordedPrograms(BaseModel):
     total: int
     recorded_programs: list[RecordedProgram]
 
+# 録画時のドロップ・エラー・スクランブルの詳細 (録画ファイルと同じフォルダの .err ファイルから取得する)
+class RecordingErrors(BaseModel):
+    # .err ファイルが見つかり、読み取れたかどうか (False の場合、以降の値はすべて 0 / None / 空になる)
+    has_error_log: bool
+    # 全 PID のドロップ数の合計
+    drop_count: int
+    # 全 PID のエラーパケット数の合計 (EDCB の .err には記録されないため、不明な場合は None)
+    error_count: int | None
+    # 全 PID のスクランブルパケット数の合計
+    scramble_count: int
+    # 同期バイトを見失って読み飛ばしたバイト数 (KonomiTV が出力した .err 以外では None)
+    resync_skipped_bytes: int | None
+    # PID ごとの内訳 (PID の昇順)
+    pids: list[RecordingErrorsPID]
+
+class RecordingErrorsPID(BaseModel):
+    # PID
+    pid: int
+    # 受信したパケットの総数
+    total: int
+    # 連続性指標の不連続から検出したドロップ数
+    drop: int
+    # スクランブルが解除されていなかったパケット数
+    scramble: int
+    # ストリームの説明 (例: "MPEG2 VIDEO", "ECM"。記録されていない場合は空文字列)
+    description: str
+
 class OfflineVideoStreamMetadata(BaseModel):
     # 保存対象の録画番組 ID
     video_id: int
@@ -1121,3 +1148,43 @@ class RecordingBackups(BaseModel):
     """録画ファイルのアップロード状況の一覧"""
     total: int
     recording_backups: list[RecordingBackup]
+
+class RecordingBackupCleanupCandidates(BaseModel):
+    """「今すぐバックアップ」で削除できる、バックアップ済みの古い録画番組の一覧"""
+    # 削除の対象とする、番組の放送開始からの経過日数 (この日数より前に放送された番組が対象)
+    older_than_days: int
+    # 対象の録画番組の件数
+    total: int
+    # 対象の録画ファイルの合計サイズ (バイト)
+    total_file_size: int
+    # 対象の録画番組 (放送開始日時の古い順)
+    recorded_programs: list[RecordingBackupCleanupCandidate]
+
+class RecordingBackupCleanupCandidate(BaseModel):
+    """削除できるバックアップ済みの録画番組"""
+    # 録画番組の ID
+    id: int
+    # 番組タイトル
+    title: str
+    # 番組の放送開始日時
+    start_time: datetime
+    # 録画ファイルのパス
+    file_path: str
+    # 録画ファイルのサイズ (バイト)
+    file_size: int
+
+class RecordingBackupRunRequest(BaseModel):
+    """「今すぐバックアップ」のリクエスト"""
+    # バックアップの開始と同時に削除する録画番組の ID
+    ## 確認ダイアログで表示した RecordingBackupCleanupCandidates の中から、ユーザーが削除を承認したもの
+    ## サーバー側で削除の条件を満たすか改めて確認し、満たさないものは削除しない
+    delete_video_ids: list[int] = []
+
+class RecordingBackupRunResult(BaseModel):
+    """「今すぐバックアップ」の実行結果"""
+    # 削除した録画番組の件数
+    deleted_count: int
+    # 削除した録画ファイルの合計サイズ (バイト)
+    deleted_file_size: int
+    # 削除に失敗した、または削除の条件を満たさなくなっていたため削除しなかった録画番組の件数
+    skipped_count: int

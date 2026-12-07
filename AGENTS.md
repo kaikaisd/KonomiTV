@@ -153,7 +153,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `BangumiRouter.py`: Bangumi (bgm.tv) 連携 API（個人アクセストークン認証・録画視聴進捗の送信・連携解除）
     - `UsersRouter.py`: ユーザーアカウント管理 API
     - `SettingsRouter.py`: クライアント・サーバー設定管理 API（Telegram テスト通知 `POST /notification/test`・テンプレート検証 `POST /notification/validate-template` を含む）
-    - `MaintenanceRouter.py`: サーバーメンテナンス用 API（録画ファイルのバックアップ状況の取得・失敗したバックアップの再試行・設定画面の「今すぐバックアップ」ボタンから呼ばれる即時バックアップを含む）
+    - `MaintenanceRouter.py`: サーバーメンテナンス用 API（録画ファイルのバックアップ状況の取得・失敗したバックアップの再試行・設定画面の「今すぐバックアップ」ボタンから呼ばれる即時バックアップと、放送から config.yaml の `backup.cleanup_older_than_days` 日 (既定 90 日) 以上経ち有効なすべてのバックアップ先へのバックアップが完了した録画の削除を含む）
     - `VersionRouter.py`: バージョン情報 API
   - `models/`: データベースモデルとスキーマ
     - `MirakurunReservation.py`: Mirakurun バックエンドの録画予約を管理するモデル（チャンネル FK・番組情報・録画設定・ステータス管理）

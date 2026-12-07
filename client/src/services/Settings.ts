@@ -161,6 +161,7 @@ export interface IServerSettings {
     backup: {
         targets: IBackupTarget[];
         check_interval_minutes: number;
+        cleanup_older_than_days: number;
     };
 }
 
@@ -265,6 +266,7 @@ export const IServerSettingsDefault: IServerSettings = {
     backup: {
         targets: [],
         check_interval_minutes: 10,
+        cleanup_older_than_days: 90,
     },
 };
 
