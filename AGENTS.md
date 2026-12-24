@@ -126,6 +126,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `App.vue`: アプリケーションのルートコンポーネント (グローバル CSS 定義もここに含まれる)
   - `main.ts`: アプリケーションのエントリーポイント・初期化処理
 - `package.json`: Node.js プロジェクト設定と依存関係 (yarn)
+- `vendor/mpeg2toh264/`: 上流 (soraneoumi/mpeg2toh264) が GitHub から取得できなくなったため同梱している、mpeg2toh264 のビルド済みパッケージ (コミット `ee8e1da`)。`package.json` からは `file:vendor/mpeg2toh264` で参照しており、Dockerfile では `yarn install` より前にこのディレクトリをコピーする必要がある。中身は上流のビルド済みファイルのまま変更しないこと (経緯は同ディレクトリの `README.KonomiTV.md` を参照)
 - `vite.config.mts`: Vite ビルド設定（libaribhtml5 の VFS Service Worker を `/data-broadcast/arib-vfs-sw.js` として提供するプラグインを含む）
 - `vite.arib-vfs-worker.mts`: libaribhtml5 の VFS Service Worker に、許可ホストの外部文書をサーバー経由で取得する処理を追加するパッチ
 - `tsconfig.json`: TypeScript 設定

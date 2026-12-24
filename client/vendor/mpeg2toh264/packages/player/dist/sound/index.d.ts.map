@@ -1,0 +1,1 @@
+{"version":3,"file":"index.d.ts","sourceRoot":"","sources":["../../src/sound/index.ts"],"names":[],"mappings":"AAsBA,oFAAoF;AACpF,eAAO,MAAM,iBAAiB,EAAE,MAA4B,CAAC;AAE7D,OAAO,EAAE,UAAU,EAAE,MAAM,YAAY,CAAC;AACxC,OAAO,EAAE,eAAe,EAAE,MAAM,eAAe,CAAC;AAChD,YAAY,EACV,aAAa,EACb,YAAY,EACZ,QAAQ,EACR,QAAQ,EACR,eAAe,EACf,aAAa,EACb,UAAU,GACX,MAAM,eAAe,CAAC"}

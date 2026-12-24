@@ -1,0 +1,21 @@
+{
+  "name": "@mpeg2toh264/yadif",
+  "version": "0.0.1",
+  "description": "WebGL2 yadif shader derived from FFmpeg",
+  "type": "module",
+  "license": "LGPL-2.1-or-later",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json"
+  }
+}

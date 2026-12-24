@@ -1,0 +1,22 @@
+{
+  "name": "mpeg2toh264",
+  "version": "0.0.1",
+  "description": "Browser packages for the mpeg2toh264 MPEG-2 packager and decoder",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "files": [
+    "packages/player/dist",
+    "packages/yadif/dist"
+  ],
+  "exports": {
+    "./player": {
+      "types": "./packages/player/dist/index.d.ts",
+      "import": "./packages/player/dist/index.js"
+    },
+    "./yadif": {
+      "types": "./packages/yadif/dist/index.d.ts",
+      "import": "./packages/yadif/dist/index.js"
+    }
+  }
+}

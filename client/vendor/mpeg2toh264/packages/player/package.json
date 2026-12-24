@@ -1,0 +1,21 @@
+{
+  "name": "@mpeg2toh264/player",
+  "version": "0.0.1",
+  "description": "Browser MSE player for MPEG-2 transport streams",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.worklet.json"
+  }
+}

@@ -52,12 +52,14 @@ RUN tar xvf thirdparty-linux.tar.xz
 
 FROM node:20.16.0 AS client-builder
 
-# 依存パッケージリスト (package.json/yarn.lock) と preinstall フックのスクリプトをコピー
+# 依存パッケージリスト (package.json/yarn.lock) と preinstall フックのスクリプト、同梱している依存パッケージをコピー
 ## preinstall フック (scripts/ensure-git-deps.cjs) は yarn install より前に実行されるため、
 ## package.json/yarn.lock と一緒に scripts/ もこの時点でコピーしておかないと install が失敗する
 WORKDIR /code/client/
 COPY ./client/package.json ./client/yarn.lock /code/client/
 COPY ./client/scripts/ /code/client/scripts/
+## 上流から取得できなくなった mpeg2toh264 は client/vendor/ に同梱し file: 依存で解決しているため、これも先にコピーする
+COPY ./client/vendor/ /code/client/vendor/
 
 # 依存パッケージを yarn でインストール
 RUN yarn install --frozen-lockfile

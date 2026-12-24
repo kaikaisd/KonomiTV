@@ -45,8 +45,11 @@ RUN poetry install --with dev --no-root --no-interaction
 # --------------------------------------------------------------------------------------------------------------
 WORKDIR /code/client
 
-# package.json と yarn.lock だけを先にコピーして依存パッケージをインストール
+# package.json と yarn.lock、preinstall フックのスクリプト、同梱している依存パッケージ (client/vendor/) を先にコピーして依存パッケージをインストール
+## preinstall フック (scripts/ensure-git-deps.cjs) と file: 依存の mpeg2toh264 は yarn install の時点で必要になる
 COPY client/package.json client/yarn.lock /code/client/
+COPY client/scripts/ /code/client/scripts/
+COPY client/vendor/ /code/client/vendor/
 RUN yarn install --frozen-lockfile
 
 # --------------------------------------------------------------------------------------------------------------
