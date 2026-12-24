@@ -10,6 +10,8 @@ import { IRecordSettings } from '@/services/Reservations';
 export interface IReservationCondition {
     id: number;
     reservation_count: number;
+    // 無効化したルールだけをアーカイブでき、アーカイブしたルールはルール一覧で折りたたんで表示する
+    is_archived: boolean;
     program_search_condition: IProgramSearchCondition;
     record_settings: IRecordSettings;
 }
@@ -178,6 +180,55 @@ class ReservationConditions {
         }
 
         return true;
+    }
+
+    /**
+     * 無効化されているキーワード自動予約条件をアーカイブする
+     * @param condition_id アーカイブするキーワード自動予約条件の ID
+     * @returns 成功した場合はアーカイブされたキーワード自動予約条件情報、失敗した場合は null
+     */
+    static async archiveReservationCondition(condition_id: number): Promise<IReservationCondition | null> {
+        const response = await APIClient.put<IReservationCondition>(`/recording/conditions/${condition_id}/archive`);
+
+        if (response.type === 'error') {
+            switch (response.data.detail) {
+                case 'Specified reservation_condition_id was not found':
+                    APIClient.showGenericError(response, '指定されたキーワード自動予約条件が見つかりませんでした。');
+                    break;
+                case 'Only disabled reservation conditions can be archived':
+                    APIClient.showGenericError(response, '有効なキーワード自動予約条件はアーカイブできません。先にルールを無効にしてください。');
+                    break;
+                default:
+                    APIClient.showGenericError(response, 'キーワード自動予約条件のアーカイブに失敗しました。');
+                    break;
+            }
+            return null;
+        }
+
+        return response.data;
+    }
+
+    /**
+     * キーワード自動予約条件のアーカイブを解除する (ルールは無効のまま通常の一覧に戻る)
+     * @param condition_id アーカイブを解除するキーワード自動予約条件の ID
+     * @returns 成功した場合はアーカイブを解除したキーワード自動予約条件情報、失敗した場合は null
+     */
+    static async unarchiveReservationCondition(condition_id: number): Promise<IReservationCondition | null> {
+        const response = await APIClient.delete<IReservationCondition>(`/recording/conditions/${condition_id}/archive`);
+
+        if (response.type === 'error') {
+            switch (response.data.detail) {
+                case 'Specified reservation_condition_id was not found':
+                    APIClient.showGenericError(response, '指定されたキーワード自動予約条件が見つかりませんでした。');
+                    break;
+                default:
+                    APIClient.showGenericError(response, 'キーワード自動予約条件のアーカイブ解除に失敗しました。');
+                    break;
+            }
+            return null;
+        }
+
+        return response.data;
     }
 }
 

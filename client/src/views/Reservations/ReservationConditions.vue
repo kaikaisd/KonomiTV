@@ -1,4 +1,3 @@
-
 <template>
     <div class="route-container">
         <HeaderBar />
@@ -13,10 +12,25 @@
                         { name: '自動予約ルール', path: '/reservations/conditions', disabled: true },
                     ]" />
 
+                    <!-- 録画予約一覧へのリンクカード (録画予約一覧の「自動予約ルール」カードと対になる) -->
+                    <v-card class="conditions-container__link-card mb-4" elevation="1"
+                        @click="$router.push('/reservations/all')" style="cursor: pointer;">
+                        <v-card-text class="conditions-container__link-card-content">
+                            <Icon icon="fluent:timer-20-regular" width="26px" class="conditions-container__link-card-icon" />
+                            <div class="conditions-container__link-card-text">
+                                <div class="conditions-container__link-card-title">録画予約一覧</div>
+                                <div class="conditions-container__link-card-sub">
+                                    自動予約ルールから追加された録画予約には、録画予約一覧で「ルール #ID」のタグが付きます。
+                                </div>
+                            </div>
+                            <Icon icon="fluent:chevron-right-20-regular" width="20px" class="conditions-container__link-card-arrow" />
+                        </v-card-text>
+                    </v-card>
+
                     <!-- ヘッダー行 -->
                     <div class="conditions-container__header">
-                        <div class="conditions-container__title">自動予約ルール一覧</div>
-                        <v-btn color="primary" prepend-icon="fluent:add-20-regular" @click="openAddDialog">
+                        <h2 class="conditions-container__section-title">自動予約ルール</h2>
+                        <v-btn color="primary" variant="flat" prepend-icon="fluent:add-20-regular" @click="openAddDialog">
                             ルールを追加
                         </v-btn>
                     </div>
@@ -26,88 +40,80 @@
                         <v-progress-circular indeterminate color="primary" />
                     </div>
                     <div v-else-if="conditions.length === 0" class="conditions-container__empty">
-                        <Icon icon="fluent:tag-20-regular" width="64px"
-                            class="conditions-container__empty-icon" />
-                        <div class="conditions-container__empty-message">
-                            自動予約ルールがまだありません。
-                        </div>
+                        <Icon icon="fluent:tag-20-regular" width="64px" class="conditions-container__empty-icon" />
+                        <div class="conditions-container__empty-message">自動予約ルールがまだありません。</div>
                         <div class="conditions-container__empty-sub">
                             キーワードを指定してルールを追加すると、条件に一致する番組が自動的に予約されます。
                         </div>
-                        <v-btn color="primary" prepend-icon="fluent:add-20-regular"
-                            class="mt-4" @click="openAddDialog">
+                        <v-btn color="primary" prepend-icon="fluent:add-20-regular" class="mt-4" @click="openAddDialog">
                             最初のルールを追加
                         </v-btn>
                     </div>
-                    <div v-else class="conditions-container__list">
-                        <v-card v-for="condition in conditions" :key="condition.id"
-                            class="condition-card mb-3" elevation="1">
-                            <v-card-text class="condition-card__content">
-                                <!-- 左側: ステータスバッジ + メイン情報 -->
-                                <div class="condition-card__main">
-                                    <div class="condition-card__header-row">
-                                        <!-- 有効/無効バッジ -->
-                                        <v-chip
-                                            :color="condition.program_search_condition.is_enabled ? 'success' : 'default'"
-                                            size="small" class="condition-card__badge">
-                                            {{ condition.program_search_condition.is_enabled ? '有効' : '無効' }}
-                                        </v-chip>
-                                        <!-- ID -->
-                                        <span class="condition-card__id">ID: {{ condition.id }}</span>
-                                        <!-- 予約数 -->
-                                        <v-chip color="primary" variant="tonal" size="small">
-                                            <Icon icon="fluent:timer-16-regular" width="14px" class="mr-1" />
-                                            {{ condition.reservation_count }} 件の予約
-                                        </v-chip>
-                                    </div>
-                                    <!-- キーワード -->
-                                    <div class="condition-card__keyword">
-                                        <Icon icon="fluent:search-20-regular" width="16px"
-                                            class="condition-card__keyword-icon" />
-                                        <span v-if="condition.program_search_condition.keyword">
-                                            {{ condition.program_search_condition.keyword }}
-                                        </span>
-                                        <span v-else class="condition-card__keyword--empty">
-                                            (キーワード指定なし・全番組対象)
-                                        </span>
-                                    </div>
-                                    <!-- メモ -->
-                                    <div v-if="condition.program_search_condition.note"
-                                        class="condition-card__note">
-                                        <Icon icon="fluent:note-20-regular" width="14px"
-                                            class="condition-card__note-icon" />
-                                        {{ condition.program_search_condition.note }}
-                                    </div>
-                                    <!-- 検索条件サマリ -->
-                                    <div class="condition-card__tags">
-                                        <v-chip v-if="condition.program_search_condition.is_title_only"
-                                            size="x-small" variant="outlined">番組名のみ</v-chip>
-                                        <v-chip v-if="condition.program_search_condition.is_regex_search_enabled"
-                                            size="x-small" variant="outlined">正規表現</v-chip>
-                                        <v-chip v-if="condition.program_search_condition.broadcast_type !== 'All'"
-                                            size="x-small" variant="outlined">
-                                            {{ condition.program_search_condition.broadcast_type === 'FreeOnly' ? '無料のみ' : '有料のみ' }}
-                                        </v-chip>
-                                        <v-chip v-if="condition.program_search_condition.duplicate_title_check_scope !== 'None'"
-                                            size="x-small" variant="outlined">重複チェック</v-chip>
-                                    </div>
+                    <template v-else>
+                        <!-- 有効なルール・無効なルール -->
+                        <section v-for="section in visibleSections" :key="section.key" class="conditions-section">
+                            <div class="conditions-section__title">
+                                {{ section.title }}
+                                <span class="conditions-section__count">{{ section.conditions.length }} 件</span>
+                            </div>
+                            <div v-if="section.conditions.length === 0" class="conditions-section__empty">
+                                {{ section.emptyMessage }}
+                            </div>
+                            <div class="conditions-section__list">
+                                <ReservationConditionCard v-for="condition in section.conditions" :key="condition.id"
+                                    :condition="condition"
+                                    :reservations="relatedReservations.get(condition.id) ?? []"
+                                    :can-show-reservations="canShowRelatedReservations"
+                                    :expanded="expandedConditionIds.has(condition.id)"
+                                    :busy="busyConditionIds.has(condition.id)"
+                                    :highlighted="highlightedConditionId === condition.id"
+                                    @update:expanded="(expanded) => setExpanded(condition.id, expanded)"
+                                    @toggle-enabled="toggleEnabled"
+                                    @edit="openEditDialog"
+                                    @archive="archiveCondition"
+                                    @unarchive="unarchiveCondition"
+                                    @delete="confirmDelete"
+                                    @click-reservation="openReservationDetail"
+                                    @reservation-deleted="handleReservationDeleted" />
+                            </div>
+                        </section>
+
+                        <!-- アーカイブしたルール (普段は折りたたんでおく) -->
+                        <section v-if="archivedConditions.length > 0" class="conditions-section">
+                            <div v-ripple class="conditions-section__title conditions-section__title--toggle"
+                                @click="isArchiveExpanded = !isArchiveExpanded">
+                                <Icon icon="fluent:archive-20-regular" width="20px" class="mr-1" />
+                                アーカイブ
+                                <span class="conditions-section__count">{{ archivedConditions.length }} 件</span>
+                                <v-spacer />
+                                <Icon icon="fluent:chevron-down-20-regular" width="22px"
+                                    class="conditions-section__chevron"
+                                    :class="{ 'conditions-section__chevron--expanded': isArchiveExpanded }" />
+                            </div>
+                            <div class="conditions-section__description">
+                                無効にしたルールをアーカイブすると、ここにまとめて表示されます。ルールを有効に戻すと、アーカイブも自動的に解除されます。
+                            </div>
+                            <v-expand-transition>
+                                <div v-if="isArchiveExpanded" class="conditions-section__list">
+                                    <ReservationConditionCard v-for="condition in archivedConditions" :key="condition.id"
+                                        :condition="condition"
+                                        :reservations="relatedReservations.get(condition.id) ?? []"
+                                        :can-show-reservations="canShowRelatedReservations"
+                                        :expanded="expandedConditionIds.has(condition.id)"
+                                        :busy="busyConditionIds.has(condition.id)"
+                                        :highlighted="highlightedConditionId === condition.id"
+                                        @update:expanded="(expanded) => setExpanded(condition.id, expanded)"
+                                        @toggle-enabled="toggleEnabled"
+                                        @edit="openEditDialog"
+                                        @archive="archiveCondition"
+                                        @unarchive="unarchiveCondition"
+                                        @delete="confirmDelete"
+                                        @click-reservation="openReservationDetail"
+                                        @reservation-deleted="handleReservationDeleted" />
                                 </div>
-                                <!-- 右側: 操作ボタン -->
-                                <div class="condition-card__actions">
-                                    <v-btn icon variant="text" size="small"
-                                        v-ftooltip.top="'編集'"
-                                        @click="openEditDialog(condition)">
-                                        <Icon icon="fluent:edit-20-regular" width="20px" />
-                                    </v-btn>
-                                    <v-btn icon variant="text" size="small" color="error"
-                                        v-ftooltip.top="'削除'"
-                                        @click="confirmDelete(condition)">
-                                        <Icon icon="fluent:delete-20-regular" width="20px" />
-                                    </v-btn>
-                                </div>
-                            </v-card-text>
-                        </v-card>
-                    </div>
+                            </v-expand-transition>
+                        </section>
+                    </template>
                 </div>
             </div>
         </main>
@@ -117,6 +123,13 @@
             v-model="isEditDialogOpen"
             :condition="editingCondition"
             @saved="onSaved" />
+
+        <!-- 録画予約詳細ドロワー (ルール内の予約をクリックしたときに使用) -->
+        <ReservationDetailDrawer
+            v-model="isReservationDrawerOpen"
+            :reservation="selectedReservation"
+            @deleted="handleReservationDeleted"
+            @updated="handleReservationUpdated" />
 
         <!-- 削除確認ダイアログ -->
         <v-dialog v-model="isDeleteDialogOpen" max-width="420px">
@@ -130,7 +143,8 @@
                         ルール (ID: {{ deletingCondition?.id }}) を削除します。
                     </span>
                     <br />
-                    このルールに紐づく保留中の予約もキャンセルされます。
+                    このルールに紐づく保留中の予約もキャンセルされます。<br />
+                    ルールを残しておきたい場合は、無効にしてアーカイブすることもできます。
                 </v-card-text>
                 <v-card-actions>
                     <v-spacer />
@@ -149,40 +163,188 @@
 
 <script lang="ts" setup>
 
-import { ref, onMounted, onUnmounted } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
 import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
+import ReservationConditionCard from '@/components/Reservations/ReservationConditionCard.vue';
 import ReservationConditionEditDialog from '@/components/Reservations/ReservationConditionEditDialog.vue';
+import ReservationDetailDrawer from '@/components/Reservations/ReservationDetailDrawer.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import Message from '@/message';
 import ReservationConditions, { type IReservationCondition } from '@/services/ReservationConditions';
+import Reservations, { type IReservation } from '@/services/Reservations';
+import useServerSettingsStore from '@/stores/ServerSettingsStore';
+import { dayjs } from '@/utils';
+
+const route = useRoute();
+const serverSettingsStore = useServerSettingsStore();
 
 // ルール一覧
 const conditions = ref<IReservationCondition[]>([]);
+// 録画予約一覧 (各ルールから追加された予約をルールごとに表示するために使う)
+const reservations = ref<IReservation[]>([]);
 const isLoading = ref(true);
 
 // 自動更新用の interval ID を保持
 const autoRefreshInterval = ref<number | null>(null);
 const AUTO_REFRESH_INTERVAL = 30 * 1000;  // 30秒
 
+// 録画予約の一覧を展開しているルールの ID
+const expandedConditionIds = ref<Set<number>>(new Set());
+// 有効・無効の切り替えやアーカイブの処理中のルールの ID
+const busyConditionIds = ref<Set<number>>(new Set());
+// URL の ?rule= で指定され、強調表示するルールの ID
+const highlightedConditionId = ref<number | null>(null);
+// アーカイブしたルールの一覧を展開しているかどうか
+const isArchiveExpanded = ref(false);
+
 // 追加/編集ダイアログ
 const isEditDialogOpen = ref(false);
 const editingCondition = ref<IReservationCondition | null>(null);
+
+// 録画予約詳細ドロワー
+const isReservationDrawerOpen = ref(false);
+const selectedReservation = ref<IReservation | null>(null);
 
 // 削除確認ダイアログ
 const isDeleteDialogOpen = ref(false);
 const deletingCondition = ref<IReservationCondition | null>(null);
 const isDeleting = ref(false);
 
-// ルール一覧を取得する
-async function fetchConditions() {
-    const result = await ReservationConditions.fetchReservationConditions();
-    if (result) {
-        conditions.value = result.reservation_conditions;
+// ルールごとの録画予約を表示できるかどうか
+// どのルールから追加された予約かが分かるのは Mirakurun バックエンドのみ (EDCB の予約にはその情報がない)
+const canShowRelatedReservations = computed(() => {
+    return serverSettingsStore.is_loaded === true && serverSettingsStore.server_settings.general.backend === 'Mirakurun';
+});
+
+// ルール ID ごとの録画予約 (番組開始時刻順)
+const relatedReservations = computed(() => {
+    const map = new Map<number, IReservation[]>();
+    for (const reservation of reservations.value) {
+        if (reservation.reservation_condition_id === null) continue;
+        const list = map.get(reservation.reservation_condition_id) ?? [];
+        list.push(reservation);
+        map.set(reservation.reservation_condition_id, list);
+    }
+    for (const list of map.values()) {
+        list.sort((a, b) => dayjs(a.program.start_time).valueOf() - dayjs(b.program.start_time).valueOf());
+    }
+    return map;
+});
+
+// アーカイブしていないルールを、有効・無効のセクションに分けて表示する
+const visibleSections = computed(() => {
+    const activeConditions = conditions.value.filter(condition => !condition.is_archived);
+    return [
+        {
+            key: 'enabled',
+            title: '有効なルール',
+            emptyMessage: '有効なルールはありません。',
+            conditions: activeConditions.filter(condition => condition.program_search_condition.is_enabled),
+        },
+        {
+            key: 'disabled',
+            title: '無効なルール',
+            emptyMessage: '無効なルールはありません。',
+            conditions: activeConditions.filter(condition => !condition.program_search_condition.is_enabled),
+        },
+    ].filter(section => section.key === 'enabled' || section.conditions.length > 0);
+});
+
+// アーカイブしたルール
+const archivedConditions = computed(() => conditions.value.filter(condition => condition.is_archived));
+
+// ルール一覧と録画予約一覧をまとめて取得する
+async function fetchAll() {
+    const [conditionsResult, reservationsResult] = await Promise.all([
+        ReservationConditions.fetchReservationConditions(),
+        Reservations.fetchReservations(),
+    ]);
+    if (conditionsResult) {
+        conditions.value = conditionsResult.reservation_conditions;
+    }
+    if (reservationsResult) {
+        reservations.value = reservationsResult.reservations;
     }
     isLoading.value = false;
+}
+
+// 1 件のルールを最新の状態に置き換える
+function replaceCondition(updated: IReservationCondition) {
+    const index = conditions.value.findIndex(condition => condition.id === updated.id);
+    if (index !== -1) {
+        conditions.value[index] = updated;
+    }
+}
+
+// 処理中のルールとして印を付けて処理を実行する (二重操作を防ぐ)
+async function runWithBusy(conditionId: number, task: () => Promise<void>) {
+    if (busyConditionIds.value.has(conditionId)) return;
+    busyConditionIds.value = new Set([...busyConditionIds.value, conditionId]);
+    try {
+        await task();
+    } finally {
+        const next = new Set(busyConditionIds.value);
+        next.delete(conditionId);
+        busyConditionIds.value = next;
+    }
+}
+
+// 録画予約の一覧の展開状態を切り替える
+function setExpanded(conditionId: number, expanded: boolean) {
+    const next = new Set(expandedConditionIds.value);
+    if (expanded) {
+        next.add(conditionId);
+    } else {
+        next.delete(conditionId);
+    }
+    expandedConditionIds.value = next;
+}
+
+// ルールの有効・無効を切り替える
+async function toggleEnabled(condition: IReservationCondition, isEnabled: boolean) {
+    await runWithBusy(condition.id, async () => {
+        const updated = await ReservationConditions.updateReservationCondition(
+            condition.id,
+            { ...condition.program_search_condition, is_enabled: isEnabled },
+            condition.record_settings,
+        );
+        if (updated === null) return;
+        replaceCondition(updated);
+        if (isEnabled) {
+            Message.success(condition.is_archived ? 'ルールを有効にし、アーカイブを解除しました。' : 'ルールを有効にしました。');
+        } else {
+            Message.success('ルールを無効にしました。不要になったルールはアーカイブできます。');
+        }
+        // ルールの有効・無効に応じて録画予約が追加・キャンセルされるため、予約一覧も取り直す
+        const reservationsResult = await Reservations.fetchReservations();
+        if (reservationsResult) {
+            reservations.value = reservationsResult.reservations;
+        }
+    });
+}
+
+// 無効なルールをアーカイブする
+async function archiveCondition(condition: IReservationCondition) {
+    await runWithBusy(condition.id, async () => {
+        const updated = await ReservationConditions.archiveReservationCondition(condition.id);
+        if (updated === null) return;
+        replaceCondition(updated);
+        Message.success('ルールをアーカイブしました。');
+    });
+}
+
+// ルールのアーカイブを解除する (ルールは無効のまま)
+async function unarchiveCondition(condition: IReservationCondition) {
+    await runWithBusy(condition.id, async () => {
+        const updated = await ReservationConditions.unarchiveReservationCondition(condition.id);
+        if (updated === null) return;
+        replaceCondition(updated);
+        Message.success('ルールのアーカイブを解除しました。');
+    });
 }
 
 // 追加ダイアログを開く
@@ -195,6 +357,30 @@ function openAddDialog() {
 function openEditDialog(condition: IReservationCondition) {
     editingCondition.value = condition;
     isEditDialogOpen.value = true;
+}
+
+// 録画予約詳細ドロワーを開く
+function openReservationDetail(reservation: IReservation) {
+    selectedReservation.value = reservation;
+    isReservationDrawerOpen.value = true;
+}
+
+// 録画予約が削除されたときは、予約一覧から取り除いた上でルールの予約数を取り直す
+async function handleReservationDeleted(reservationId: number) {
+    reservations.value = reservations.value.filter(reservation => reservation.id !== reservationId);
+    if (selectedReservation.value?.id === reservationId) {
+        isReservationDrawerOpen.value = false;
+    }
+    await fetchAll();
+}
+
+// 録画予約詳細ドロワーで予約が更新されたときは、一覧の予約を置き換える
+function handleReservationUpdated(updated: IReservation) {
+    const index = reservations.value.findIndex(reservation => reservation.id === updated.id);
+    if (index !== -1) {
+        reservations.value[index] = updated;
+    }
+    selectedReservation.value = updated;
 }
 
 // 削除確認ダイアログを開く
@@ -213,7 +399,7 @@ async function executeDelete() {
             Message.success('自動予約ルールを削除しました。');
             isDeleteDialogOpen.value = false;
             deletingCondition.value = null;
-            await fetchConditions();
+            await fetchAll();
         }
     } finally {
         isDeleting.value = false;
@@ -222,14 +408,29 @@ async function executeDelete() {
 
 // 保存後の処理 (追加/更新ダイアログから呼ばれる)
 async function onSaved() {
-    await fetchConditions();
+    await fetchAll();
+}
+
+// URL の ?rule= で指定されたルールを展開・強調表示し、画面内までスクロールする
+// 録画予約一覧の「ルール #ID」タグから遷移してきたときに使われる
+async function focusConditionFromQuery() {
+    const conditionId = parseInt(String(route.query.rule ?? ''), 10);
+    if (!Number.isFinite(conditionId)) return;
+    const condition = conditions.value.find(item => item.id === conditionId);
+    if (condition === undefined) return;
+    highlightedConditionId.value = conditionId;
+    setExpanded(conditionId, true);
+    if (condition.is_archived) {
+        isArchiveExpanded.value = true;
+    }
+    await nextTick();
+    document.getElementById(`reservation-condition-${conditionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 // 自動更新を開始する
 function startAutoRefresh() {
     if (autoRefreshInterval.value === null) {
-        fetchConditions();
-        autoRefreshInterval.value = window.setInterval(fetchConditions, AUTO_REFRESH_INTERVAL);
+        autoRefreshInterval.value = window.setInterval(fetchAll, AUTO_REFRESH_INTERVAL);
     }
 }
 
@@ -241,7 +442,14 @@ function stopAutoRefresh() {
     }
 }
 
-onMounted(() => { startAutoRefresh(); });
+// 同じページのまま別のルールのタグから遷移してきた場合にも追従する
+watch(() => route.query.rule, () => { focusConditionFromQuery(); });
+
+onMounted(async () => {
+    await Promise.all([serverSettingsStore.fetchServerSettingsOnce(), fetchAll()]);
+    await focusConditionFromQuery();
+    startAutoRefresh();
+});
 onUnmounted(() => { stopAutoRefresh(); });
 
 </script>
@@ -255,6 +463,7 @@ onUnmounted(() => { stopAutoRefresh(); });
     min-width: 0;
 }
 
+// 録画予約一覧 (/reservations/all) と同じ幅・余白で表示する
 .conditions-container {
     display: flex;
     flex-direction: column;
@@ -263,28 +472,82 @@ onUnmounted(() => { stopAutoRefresh(); });
     padding: 20px;
     margin: 0 auto;
     min-width: 0;
-    max-width: 1000px;
-
+    max-width: 1200px;
     @include smartphone-horizontal {
         padding: 16px 20px !important;
     }
     @include smartphone-horizontal-short {
-        padding: 16px !important;
+        padding: 16px 16px !important;
     }
     @include smartphone-vertical {
-        padding: 8px 8px 20px !important;
+        padding: 16px 8px !important;
+        padding-top: 8px !important;
+    }
+
+    // 録画予約一覧へのリンクカード
+    &__link-card {
+        background: rgb(var(--v-theme-background-lighten-2)) !important;
+
+        &-content {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 12px 16px !important;
+        }
+
+        &-icon {
+            flex-shrink: 0;
+            color: rgb(var(--v-theme-primary));
+        }
+
+        &-text {
+            flex: 1;
+            min-width: 0;
+        }
+
+        &-title {
+            font-size: 0.9rem;
+            font-weight: bold;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        &-sub {
+            font-size: 0.78rem;
+            color: rgb(var(--v-theme-text-darken-1));
+            margin-top: 2px;
+            white-space: normal;
+            overflow-wrap: break-word;
+            word-break: break-all;
+        }
+
+        &-arrow {
+            flex-shrink: 0;
+            color: rgb(var(--v-theme-text-darken-1));
+        }
     }
 
     &__header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 20px;
+        gap: 12px;
+        padding-top: 4px;
+        padding-bottom: 12px;
+        @include smartphone-vertical {
+            padding-left: 8px;
+            padding-bottom: 8px;
+        }
     }
 
-    &__title {
-        font-size: 1.15rem;
-        font-weight: bold;
+    // セクションタイトル (録画予約一覧の「週間カレンダー」と同じ見た目)
+    &__section-title {
+        font-size: 20px;
+        font-weight: 700;
+        @include smartphone-vertical {
+            font-size: 18px;
+        }
     }
 
     &__loading {
@@ -320,89 +583,58 @@ onUnmounted(() => { stopAutoRefresh(); });
         color: rgb(var(--v-theme-text-darken-1));
         max-width: 400px;
     }
-
-    &__list {
-        width: 100%;
-    }
 }
 
-.condition-card {
-    background: rgb(var(--v-theme-background-lighten-2)) !important;
+.conditions-section {
+    margin-bottom: 24px;
 
-    &__content {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        padding: 16px !important;
-    }
-
-    &__main {
-        flex: 1;
-        min-width: 0;
-    }
-
-    &__header-row {
+    &__title {
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-bottom: 8px;
-    }
-
-    &__badge {
+        gap: 8px;
+        padding: 6px 4px;
+        font-size: 1rem;
         font-weight: bold;
+
+        &--toggle {
+            border-radius: 6px;
+            cursor: pointer;
+            user-select: none;
+        }
     }
 
-    &__id {
+    &__count {
+        font-size: 0.85rem;
+        font-weight: normal;
+        color: rgb(var(--v-theme-text-darken-1));
+    }
+
+    &__chevron {
+        color: rgb(var(--v-theme-text-darken-1));
+        transition: transform 0.2s ease;
+
+        &--expanded {
+            transform: rotate(180deg);
+        }
+    }
+
+    &__description {
+        padding: 0 4px 8px;
         font-size: 0.8rem;
         color: rgb(var(--v-theme-text-darken-1));
     }
 
-    &__keyword {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 1rem;
-        font-weight: bold;
-        margin-bottom: 4px;
-
-        &--empty {
-            font-weight: normal;
-            font-style: italic;
-            color: rgb(var(--v-theme-text-darken-1));
-        }
-    }
-
-    &__keyword-icon {
-        flex-shrink: 0;
-        color: rgb(var(--v-theme-text-darken-1));
-    }
-
-    &__note {
-        display: flex;
-        align-items: center;
-        gap: 4px;
+    &__empty {
+        padding: 16px 4px;
         font-size: 0.85rem;
         color: rgb(var(--v-theme-text-darken-1));
-        margin-bottom: 6px;
     }
 
-    &__note-icon {
-        flex-shrink: 0;
-    }
-
-    &__tags {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        margin-top: 4px;
-    }
-
-    &__actions {
+    &__list {
         display: flex;
         flex-direction: column;
-        gap: 2px;
-        flex-shrink: 0;
+        gap: 12px;
+        padding-top: 6px;
     }
 }
 

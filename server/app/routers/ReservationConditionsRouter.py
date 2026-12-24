@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 
 from app import logging, schemas
 from app.config import Config
+from app.models.ReservationConditionArchive import ReservationConditionArchive
 from app.routers.ReservationsRouter import (
     DecodeEDCBRecSettingData,
     EncodeEDCBRecSettingData,
@@ -507,6 +508,88 @@ async def GetAutoAddData(
     )
 
 
+async def GetArchivedReservationConditionIds(backend: Literal['EDCB', 'Mirakurun']) -> set[int]:
+    """
+    指定した録画バックエンドで、アーカイブされているキーワード自動予約条件の ID の集合を取得する。
+
+    Args:
+        backend (Literal['EDCB', 'Mirakurun']): 録画バックエンド
+
+    Returns:
+        set[int]: アーカイブされているキーワード自動予約条件の ID の集合
+    """
+
+    archives = await ReservationConditionArchive.filter(backend=backend).all()
+    return {archive.reservation_condition_id for archive in archives}
+
+
+async def PruneReservationConditionArchives(backend: Literal['EDCB', 'Mirakurun'], existing_ids: set[int]) -> None:
+    """
+    既に存在しないキーワード自動予約条件のアーカイブ状態を削除する。
+    EpgTimer など KonomiTV 以外から削除されたルールの ID が、後から作られた別のルールに再利用された際に、
+    新しいルールが最初からアーカイブ扱いになってしまうのを防ぐ。
+
+    Args:
+        backend (Literal['EDCB', 'Mirakurun']): 録画バックエンド
+        existing_ids (set[int]): 現在存在するキーワード自動予約条件の ID の集合
+    """
+
+    deleted_count = await ReservationConditionArchive.filter(backend=backend).exclude(
+        reservation_condition_id__in=list(existing_ids),
+    ).delete()
+    if deleted_count > 0:
+        logging.info(f'[ReservationConditionsRouter][PruneReservationConditionArchives] '
+                     f'Removed {deleted_count} archive state(s) of deleted reservation condition(s).')
+
+
+async def UnarchiveReservationCondition(backend: Literal['EDCB', 'Mirakurun'], reservation_condition_id: int) -> None:
+    """
+    キーワード自動予約条件のアーカイブ状態を解除する。アーカイブされていない場合は何もしない。
+
+    Args:
+        backend (Literal['EDCB', 'Mirakurun']): 録画バックエンド
+        reservation_condition_id (int): キーワード自動予約条件 ID
+    """
+
+    await ReservationConditionArchive.filter(backend=backend, reservation_condition_id=reservation_condition_id).delete()
+
+
+async def GetMirakurunReservationCondition(reservation_condition_id: int) -> schemas.ReservationCondition:
+    """
+    Mirakurun バックエンドのキーワード自動予約条件 (録画ルール) を、予約数・アーカイブ状態とともに取得する。
+
+    Args:
+        reservation_condition_id (int): MirakurunRecordingRule の ID
+
+    Returns:
+        schemas.ReservationCondition: キーワード自動予約条件
+
+    Raises:
+        HTTPException: 指定されたルールが存在しない場合
+    """
+
+    from app.models.MirakurunRecordingRule import MirakurunRecordingRule
+    from app.models.MirakurunReservation import MirakurunReservation
+
+    rule = await MirakurunRecordingRule.get_or_none(id=reservation_condition_id)
+    if rule is None:
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'Specified reservation_condition_id was not found',
+        )
+
+    # このルールから生成された保留中・録画中の予約の数を数える
+    reservations = await MirakurunReservation.filterByRecordingRule(rule.id, ['Pending', 'Recording'])
+    is_archived = await ReservationConditionArchive.exists(backend='Mirakurun', reservation_condition_id=rule.id)
+    return schemas.ReservationCondition(
+        id = rule.id,
+        reservation_count = len(reservations),
+        is_archived = is_archived,
+        program_search_condition = rule.getProgramSearchCondition(),
+        record_settings = rule.getRecordSettings(),
+    )
+
+
 @router.get(
     '',
     summary = 'キーワード自動予約条件一覧 API',
@@ -523,18 +606,32 @@ async def ReservationConditionsAPI(
     # Mirakurun バックエンドの場合は DB からルールを取得して返す
     if Config().general.backend == 'Mirakurun':
         from app.models.MirakurunRecordingRule import MirakurunRecordingRule
+        from app.models.MirakurunReservation import MirakurunReservation
         rules = await MirakurunRecordingRule.all().order_by('id')
+
         # 各ルールごとの保留中・録画中の予約数をカウントする
+        ## ルールごとに DB へ問い合わせるとルール数に比例してクエリが増えるため、
+        ## ルールから生成された予約をまとめて取得し、コメントから取り出したルール ID ごとに集計する
+        reservation_counts: dict[int, int] = {}
+        rule_reservations = await MirakurunReservation.filter(
+            comment__startswith = '自動予約ルール ID:',
+            status__in = ['Pending', 'Recording'],
+        ).all()
+        for reservation in rule_reservations:
+            rule_id = reservation.getRecordingRuleId()
+            if rule_id is not None:
+                reservation_counts[rule_id] = reservation_counts.get(rule_id, 0) + 1
+
+        # 削除済みのルールのアーカイブ状態を掃除してから、アーカイブされているルールの ID を取得する
+        await PruneReservationConditionArchives('Mirakurun', {rule.id for rule in rules})
+        archived_ids = await GetArchivedReservationConditionIds('Mirakurun')
+
         reserve_conditions: list[schemas.ReservationCondition] = []
         for rule in rules:
-            from app.models.MirakurunReservation import MirakurunReservation
-            reservation_count = await MirakurunReservation.filter(
-                comment__contains=f'自動予約ルール ID:{rule.id}',
-                status__in=['Pending', 'Recording'],
-            ).count()
             reserve_conditions.append(schemas.ReservationCondition(
                 id=rule.id,
-                reservation_count=reservation_count,
+                reservation_count=reservation_counts.get(rule.id, 0),
+                is_archived=rule.id in archived_ids,
                 program_search_condition=rule.getProgramSearchCondition(),
                 record_settings=rule.getRecordSettings(),
             ))
@@ -555,6 +652,12 @@ async def ReservationConditionsAPI(
         await DecodeEDCBAutoAddData(auto_add_data, edcb, chset5_services)
         for auto_add_data in auto_add_data_list
     ]
+
+    # EDCB のキーワード自動予約条件にはアーカイブ状態を保存できないため、KonomiTV 側の DB に保存した状態を反映する
+    await PruneReservationConditionArchives('EDCB', {condition.id for condition in edcb_conditions})
+    archived_ids = await GetArchivedReservationConditionIds('EDCB')
+    for condition in edcb_conditions:
+        condition.is_archived = condition.id in archived_ids
 
     return schemas.ReservationConditions(total=len(edcb_conditions), reservation_conditions=edcb_conditions)
 
@@ -626,30 +729,15 @@ async def ReservationConditionAPI(
 
     # Mirakurun バックエンドの場合は DB からルールを取得して返す
     if Config().general.backend == 'Mirakurun':
-        from app.models.MirakurunRecordingRule import MirakurunRecordingRule
-        from app.models.MirakurunReservation import MirakurunReservation
-        rule = await MirakurunRecordingRule.get_or_none(id=reservation_condition_id)
-        if rule is None:
-            raise HTTPException(
-                status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail = 'Specified reservation_condition_id was not found',
-            )
-        reservation_count = await MirakurunReservation.filter(
-            comment__contains=f'自動予約ルール ID:{rule.id}',
-            status__in=['Pending', 'Recording'],
-        ).count()
-        return schemas.ReservationCondition(
-            id=rule.id,
-            reservation_count=reservation_count,
-            program_search_condition=rule.getProgramSearchCondition(),
-            record_settings=rule.getRecordSettings(),
-        )
+        return await GetMirakurunReservationCondition(reservation_condition_id)
 
     # EDCB の AutoAddData オブジェクトを schemas.ReservationCondition オブジェクトに変換して返す
     assert edcb is not None
     auto_add_data = await GetAutoAddData(reservation_condition_id, edcb)
     chset5_services = await GetChSet5Services(edcb)
-    return await DecodeEDCBAutoAddData(auto_add_data, edcb, chset5_services)
+    condition = await DecodeEDCBAutoAddData(auto_add_data, edcb, chset5_services)
+    condition.is_archived = await ReservationConditionArchive.exists(backend='EDCB', reservation_condition_id=condition.id)
+    return condition
 
 
 @router.put(
@@ -683,10 +771,7 @@ async def UpdateReservationConditionAPI(
         # このルールに紐づく保留中の予約をキャンセルする (録画中のものはそのまま続行させる)
         # ルールの条件が変わった場合、旧条件でマッチしていた番組の予約が残り続けるのを防ぐため、
         # 一度すべてキャンセルしてから新しい条件で再生成する
-        pending_reservations = await MirakurunReservation.filter(
-            comment__contains=f'自動予約ルール ID:{rule.id}',
-            status='Pending',
-        ).all()
+        pending_reservations = await MirakurunReservation.filterByRecordingRule(rule.id, ['Pending'])
         for reservation in pending_reservations:
             reservation.status = 'Cancelled'
             await reservation.save()
@@ -700,19 +785,14 @@ async def UpdateReservationConditionAPI(
         rule.setRecordSettings(reserve_condition_update_request.record_settings)
         await rule.save()
 
+        # アーカイブされているルールを再び有効にした場合は、アーカイブを解除して通常のルール一覧に戻す
+        if reserve_condition_update_request.program_search_condition.is_enabled is True:
+            await UnarchiveReservationCondition('Mirakurun', rule.id)
+
         # ルール更新直後にスキャンを走らせ、新しい条件にマッチした番組の予約を再生成する
         # runNow() を await することで、予約が再生成された後に正確な予約数を返す
         await MirakurunRuleMatchTask.runNow()
-        reservation_count = await MirakurunReservation.filter(
-            comment__contains=f'自動予約ルール ID:{rule.id}',
-            status__in=['Pending', 'Recording'],
-        ).count()
-        return schemas.ReservationCondition(
-            id=rule.id,
-            reservation_count=reservation_count,
-            program_search_condition=rule.getProgramSearchCondition(),
-            record_settings=rule.getRecordSettings(),
-        )
+        return await GetMirakurunReservationCondition(rule.id)
 
     # 現在のキーワード自動予約条件の AutoAddData に新しい検索条件・録画設定を上書きマージする形で EDCB に送信する
     assert edcb is not None
@@ -736,12 +816,18 @@ async def UpdateReservationConditionAPI(
             detail = 'Failed to update the specified reserve condition',
         )
 
+    # アーカイブされているルールを再び有効にした場合は、アーカイブを解除して通常のルール一覧に戻す
+    if reserve_condition_update_request.program_search_condition.is_enabled is True:
+        await UnarchiveReservationCondition('EDCB', auto_add_data['data_id'])
+
     # 更新されたキーワード自動予約条件の情報を schemas.ReservationCondition オブジェクトに変換して返す
-    return await DecodeEDCBAutoAddData(
+    condition = await DecodeEDCBAutoAddData(
         await GetAutoAddData(auto_add_data['data_id'], edcb),
         edcb,
         chset5_services,
     )
+    condition.is_archived = await ReservationConditionArchive.exists(backend='EDCB', reservation_condition_id=condition.id)
+    return condition
 
 
 @router.delete(
@@ -768,15 +854,13 @@ async def DeleteReservationConditionAPI(
                 detail = 'Specified reservation_condition_id was not found',
             )
         # このルールに紐づく保留中の予約をキャンセルする (録画中のものはそのまま続行させる)
-        pending_reservations = await MirakurunReservation.filter(
-            comment__contains=f'自動予約ルール ID:{rule.id}',
-            status='Pending',
-        ).all()
+        pending_reservations = await MirakurunReservation.filterByRecordingRule(rule.id, ['Pending'])
         for reservation in pending_reservations:
             reservation.status = 'Cancelled'
             await reservation.save()
-        # ルール自体を削除する
+        # ルール自体を削除し、アーカイブ状態も合わせて削除する
         await rule.delete()
+        await UnarchiveReservationCondition('Mirakurun', rule.id)
         return
 
     # TODO: キーワード自動予約条件を削除した後に残った予約をクリーンアップする処理を追加する
@@ -793,3 +877,79 @@ async def DeleteReservationConditionAPI(
             status_code = status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail = 'Failed to delete the specified reserve condition',
         )
+
+    # 削除したキーワード自動予約条件のアーカイブ状態も合わせて削除する
+    await UnarchiveReservationCondition('EDCB', auto_add_data['data_id'])
+
+
+@router.put(
+    '/{reservation_condition_id}/archive',
+    summary = 'キーワード自動予約条件アーカイブ API',
+    response_description = 'アーカイブされたキーワード自動予約条件。',
+    response_model = schemas.ReservationCondition,
+)
+async def ReservationConditionArchiveAPI(
+    reservation_condition_id: Annotated[int, Path(description='キーワード自動予約条件 ID 。')],
+    edcb: Annotated[CtrlCmdUtil | None, Depends(GetCtrlCmdUtil)],
+):
+    """
+    指定されたキーワード自動予約条件をアーカイブする。<br>
+    アーカイブできるのは無効化されているキーワード自動予約条件のみ。アーカイブはルール一覧の表示を整理するためのもので、
+    検索条件・録画設定は変更されない。アーカイブしたルールを再び有効にすると、アーカイブは自動的に解除される。
+    """
+
+    # アーカイブ対象のキーワード自動予約条件を取得する (存在しない場合はここで 422 エラーになる)
+    backend = Config().general.backend
+    if backend == 'Mirakurun':
+        condition = await GetMirakurunReservationCondition(reservation_condition_id)
+    else:
+        assert edcb is not None
+        condition = await DecodeEDCBAutoAddData(
+            await GetAutoAddData(reservation_condition_id, edcb),
+            edcb,
+            await GetChSet5Services(edcb),
+        )
+
+    # 有効なルールをアーカイブすると、予約を生成し続けているルールが一覧から見えなくなってしまうため、無効化を前提とする
+    if condition.program_search_condition.is_enabled is True:
+        logging.error('[ReservationConditionsRouter][ReservationConditionArchiveAPI] Only disabled reservation conditions can be archived. '
+                      f'[reservation_condition_id: {reservation_condition_id}]')
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'Only disabled reservation conditions can be archived',
+        )
+
+    await ReservationConditionArchive.get_or_create(backend=backend, reservation_condition_id=condition.id)
+    condition.is_archived = True
+    return condition
+
+
+@router.delete(
+    '/{reservation_condition_id}/archive',
+    summary = 'キーワード自動予約条件アーカイブ解除 API',
+    response_description = 'アーカイブを解除したキーワード自動予約条件。',
+    response_model = schemas.ReservationCondition,
+)
+async def ReservationConditionUnarchiveAPI(
+    reservation_condition_id: Annotated[int, Path(description='キーワード自動予約条件 ID 。')],
+    edcb: Annotated[CtrlCmdUtil | None, Depends(GetCtrlCmdUtil)],
+):
+    """
+    指定されたキーワード自動予約条件のアーカイブを解除する。ルールは無効のまま通常のルール一覧に戻る。
+    """
+
+    # アーカイブを解除するキーワード自動予約条件を取得する (存在しない場合はここで 422 エラーになる)
+    backend = Config().general.backend
+    if backend == 'Mirakurun':
+        condition = await GetMirakurunReservationCondition(reservation_condition_id)
+    else:
+        assert edcb is not None
+        condition = await DecodeEDCBAutoAddData(
+            await GetAutoAddData(reservation_condition_id, edcb),
+            edcb,
+            await GetChSet5Services(edcb),
+        )
+
+    await UnarchiveReservationCondition(backend, condition.id)
+    condition.is_archived = False
+    return condition

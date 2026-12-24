@@ -298,6 +298,10 @@ const showAddButton = computed(() => isMockReservation.value && !props.isPastPro
 
 // キーワード自動予約かどうか
 const isKeywordAutoReservation = computed(() => {
+    // Mirakurun バックエンドではルール ID、EDCB バックエンドではコメントの "EPG自動予約" で判別する
+    if (props.reservation?.reservation_condition_id !== null && props.reservation?.reservation_condition_id !== undefined) {
+        return true;
+    }
     return props.reservation?.comment.includes('EPG自動予約') ?? false;
 });
 

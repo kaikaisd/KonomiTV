@@ -46,6 +46,18 @@
                     <div class="reservation__content-title"
                         v-html="ProgramUtils.decorateProgramInfo(reservation.program, 'title')"></div>
                     <div class="reservation__content-status">
+                        <!-- キーワード自動予約ルールから追加された予約であることを示すタグ (クリックでルール一覧へ移動) -->
+                        <v-chip v-if="conditionTagLabel !== null"
+                            class="reservation__content-condition-tag"
+                            color="primary"
+                            size="small"
+                            variant="tonal"
+                            :title="'自動予約ルールから追加された予約です'"
+                            @click.stop="handleConditionTagClick"
+                        >
+                            <Icon icon="fluent:tag-20-filled" width="12px" height="12px" class="mr-1" />
+                            {{ conditionTagLabel }}
+                        </v-chip>
                         <v-chip v-if="countdownStatusLabel !== null"
                             class="reservation__content-countdown"
                             color="info"
@@ -134,6 +146,7 @@
 <script lang="ts" setup>
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
 import Message from '@/message';
 import Reservations, { IReservation } from '@/services/Reservations';
@@ -144,7 +157,11 @@ const props = defineProps<{
     reservation: IReservation;
     compactOnTabletHorizontal?: boolean;
     isProgramSearchResult?: boolean;
+    // 自動予約ルール一覧の中で表示する場合など、生成元のルールが自明なときにタグを隠す
+    hideConditionTag?: boolean;
 }>();
+
+const router = useRouter();
 
 // Emits
 const emit = defineEmits<{
@@ -152,6 +169,32 @@ const emit = defineEmits<{
     (e: 'click', reservation: IReservation): void;
     (e: 'added', reservation: IReservation): void;
 }>();
+
+// キーワード自動予約ルールから追加された予約に付けるタグの表示名
+// Mirakurun バックエンドでは生成元のルール ID が分かるため ID を表示し、
+// EDCB バックエンドではコメントの "EPG自動予約" から自動予約かどうかだけを判別する
+const conditionTagLabel = computed<string | null>(() => {
+    if (props.hideConditionTag === true || props.isProgramSearchResult === true) {
+        return null;
+    }
+    if (props.reservation.reservation_condition_id !== null && props.reservation.reservation_condition_id !== undefined) {
+        return `ルール #${props.reservation.reservation_condition_id}`;
+    }
+    if (props.reservation.comment.includes('EPG自動予約')) {
+        return '自動予約';
+    }
+    return null;
+});
+
+// タグのクリック時は、生成元のルールを展開した状態で自動予約ルール一覧を開く
+function handleConditionTagClick() {
+    const conditionId = props.reservation.reservation_condition_id;
+    if (conditionId !== null && conditionId !== undefined) {
+        router.push({ path: '/reservations/conditions', query: { rule: conditionId.toString() } });
+    } else {
+        router.push('/reservations/conditions');
+    }
+}
 
 // 有効・無効の状態を管理
 const isEnabled = ref(props.reservation.record_settings.is_enabled);
@@ -685,6 +728,11 @@ const handleSwitchClick = (event: Event) => {
                 -webkit-line-clamp: 2;
                 -webkit-box-orient: vertical;
             }
+        }
+
+        &-condition-tag {
+            flex-shrink: 0;
+            cursor: pointer;
         }
 
         &-status {

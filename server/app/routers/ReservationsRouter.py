@@ -1061,6 +1061,7 @@ async def DecodeMirakurunReservation(reservation: MirakurunReservation) -> schem
         # Mirakurun バックエンドでは事前のチューナー競合検出を行わないため常に Full とする
         recording_availability = 'Full',
         comment = reservation.comment,
+        reservation_condition_id = reservation.getRecordingRuleId(),
         scheduled_recording_file_name = scheduled_recording_file_name,
         # Mirakurun バックエンドではビットレート情報がないため 0 を返す
         estimated_recording_file_size = 0,

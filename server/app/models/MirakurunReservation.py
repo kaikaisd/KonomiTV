@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tortoise import fields
@@ -15,6 +17,12 @@ from app.schemas import Genre, RecordSettings
 
 if TYPE_CHECKING:
     from app.models.Channel import Channel
+
+
+# キーワード自動予約ルールで生成された予約のコメントから、生成元のルール ID を取り出すための正規表現
+## MirakurunRuleMatchTask は "自動予約ルール ID:{rule.id} / {note}" の形式でコメントを書き込む
+## 単純な部分一致では "ID:1" が "ID:12" にも一致してしまうため、ID の直後が数字でないことを確認する
+RECORDING_RULE_COMMENT_PATTERN = re.compile(r'^自動予約ルール ID:(\d+)(?!\d)')
 
 
 class MirakurunReservation(TortoiseModel):
@@ -110,6 +118,42 @@ class MirakurunReservation(TortoiseModel):
             record_settings (RecordSettings): 保存する録画設定
         """
         self.record_settings_json = record_settings.model_dump()
+
+    def getRecordingRuleId(self) -> int | None:
+        """
+        この予約を生成したキーワード自動予約ルールの ID を、コメントから取り出して返す。
+        手動で追加した予約など、ルールから生成されていない予約では None を返す。
+
+        Returns:
+            int | None: 生成元の MirakurunRecordingRule の ID
+        """
+        match = RECORDING_RULE_COMMENT_PATTERN.match(self.comment or '')
+        if match is None:
+            return None
+        return int(match.group(1))
+
+    @classmethod
+    async def filterByRecordingRule(
+        cls,
+        rule_id: int,
+        statuses: Iterable[Literal['Pending', 'Recording', 'Completed', 'Failed', 'Cancelled']],
+    ) -> list[MirakurunReservation]:
+        """
+        指定したキーワード自動予約ルールから生成された予約のうち、指定したステータスのものを取得する。
+        DB 側では前方一致で候補を絞り込み、ID の桁違い (ID:1 と ID:12 など) を Python 側で取り除く。
+
+        Args:
+            rule_id (int): MirakurunRecordingRule の ID
+            statuses (Iterable[...]): 取得する予約のステータス
+
+        Returns:
+            list[MirakurunReservation]: 該当する予約のリスト
+        """
+        candidates = await cls.filter(
+            comment__startswith = f'自動予約ルール ID:{rule_id}',
+            status__in = list(statuses),
+        ).all()
+        return [reservation for reservation in candidates if reservation.getRecordingRuleId() == rule_id]
 
     def getMirakurunServiceId(self) -> int:
         """

@@ -608,6 +608,7 @@ async function createMockReservation(program: ITimeTableProgram, channel: IChann
         is_recording_in_progress: false,
         recording_availability: 'Full',
         comment: '',
+        reservation_condition_id: null,
         scheduled_recording_file_name: '',
         estimated_recording_file_size: 0,
         record_settings: await getDefaultRecordSettings(),

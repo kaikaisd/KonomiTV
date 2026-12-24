@@ -83,6 +83,12 @@
 
                         <!-- 番組タイトル（中央揃え・最大3行） -->
                         <div class="kanban-card__title">{{ res.program.title }}</div>
+
+                        <!-- 自動予約ルールから追加された予約であることを示すタグ -->
+                        <div v-if="res.reservation_condition_id !== null || res.comment.includes('EPG自動予約')"
+                            class="kanban-card__condition-tag">
+                            {{ res.reservation_condition_id !== null ? `ルール #${res.reservation_condition_id}` : '自動予約' }}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -388,6 +394,18 @@ const goToCurrentWeek = () => { weekStart.value = dayjs().startOf('day'); };
         border-radius: 2px;
         object-fit: cover;
         background: linear-gradient(150deg, rgb(var(--v-theme-gray)), rgb(var(--v-theme-background-lighten-2)));
+    }
+
+    // 自動予約ルールのタグ（中央揃え）
+    &__condition-tag {
+        align-self: center;
+        margin-top: 4px;
+        padding: 0 6px;
+        border-radius: 4px;
+        font-size: 10px;
+        line-height: 16px;
+        color: rgb(var(--v-theme-primary));
+        background: rgba(var(--v-theme-primary), 0.15);
     }
 
     &__channel-name {

@@ -44,6 +44,8 @@ export interface IReservation {
     is_recording_in_progress: boolean;
     recording_availability: 'Full' | 'Partial' | 'Unavailable';
     comment: string;
+    // この録画予約を生成したキーワード自動予約条件の ID (Mirakurun バックエンドでのみ判別でき、それ以外は null)
+    reservation_condition_id: number | null;
     scheduled_recording_file_name: string;
     estimated_recording_file_size: number;
     record_settings: IRecordSettings;

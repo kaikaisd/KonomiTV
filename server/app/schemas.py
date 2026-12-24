@@ -708,6 +708,10 @@ class Reservation(BaseModel):
     recording_availability: Literal['Full', 'Partial', 'Unavailable']
     # コメント: EPG 予約で自動追加された予約なら "EPG自動予約" と入る
     comment: str
+    # この録画予約を生成したキーワード自動予約条件の ID
+    ## Mirakurun バックエンドでのみ判別でき、手動予約・EDCB バックエンドの予約では None になる
+    ## (EDCB の予約にはどの条件から追加されたかの情報が含まれないため、コメントの "EPG自動予約" で自動予約かどうかのみ判別する)
+    reservation_condition_id: int | None = None
     # 録画予定のファイル名
     ## EDCB からのレスポンスでは配列になっているが、大半の場合は 1 つしか入っていないため単一の値としている
     scheduled_recording_file_name: str
@@ -727,6 +731,9 @@ class ReservationCondition(BaseModel):
     id: int
     # このキーワード自動予約条件で登録されている録画予約の数
     reservation_count: int
+    # このキーワード自動予約条件がアーカイブされているかどうか
+    ## 無効化したルールだけをアーカイブでき、アーカイブしたルールはルール一覧で折りたたんで表示する
+    is_archived: bool = False
     # 番組検索条件
     program_search_condition: ProgramSearchCondition
     # 録画設定

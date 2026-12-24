@@ -90,7 +90,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `views/`: Vue ルートコンポーネント/ページ
     - `TV/`: テレビ視聴関連ページ
     - `Videos/`: 動画関連ページ
-    - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理）
+    - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理。自動予約ルール一覧は有効/無効/アーカイブに分けて表示し、各ルールから追加された録画予約を録画予約一覧と同じ表示で展開できる）
     - `Settings/`: アプリケーション設定ページ
       - `Notification.vue`: Telegram 通知設定ページ（Bot トークン・チャット ID・テンプレート・プレビュー UI）
     - `Login.vue`: ログインページ
@@ -142,7 +142,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `LiveStreamsRouter.py`: 放送中テレビ放送のライブストリーミング配信関連 API
     - `VideoStreamsRouter.py`: 録画番組のストリーミング配信関連 API
     - `ReservationsRouter.py`: 録画予約関連 API（EDCB 連携 + Mirakurun バックエンド向け CRUD）
-    - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）
+    - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）と、無効化したルールのアーカイブ・アーカイブ解除 API（EDCB / Mirakurun 共通。アーカイブ状態は `ReservationConditionArchive` に保持し、ルールを有効に戻すと自動で解除される）
     - `RecordingPresetsRouter.py`: 録画設定プリセット一覧 API
     - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API（BML 向けの汎用プロキシと、BS4K/BS8K の ARIB HTML5 データ放送向けに許可ホスト・公開 IP のみへ中継する `/arib-html5/request` を含む）
     - `CapturesRouter.py`: キャプチャ画像管理 API
@@ -156,8 +156,9 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `MaintenanceRouter.py`: サーバーメンテナンス用 API（録画ファイルのバックアップ状況の取得・失敗したバックアップの再試行・設定画面の「今すぐバックアップ」ボタンから呼ばれる即時バックアップと、放送から config.yaml の `backup.cleanup_older_than_days` 日 (既定 90 日) 以上経ち有効なすべてのバックアップ先へのバックアップが完了した録画の削除を含む）
     - `VersionRouter.py`: バージョン情報 API
   - `models/`: データベースモデルとスキーマ
-    - `MirakurunReservation.py`: Mirakurun バックエンドの録画予約を管理するモデル（チャンネル FK・番組情報・録画設定・ステータス管理）
+    - `MirakurunReservation.py`: Mirakurun バックエンドの録画予約を管理するモデル（チャンネル FK・番組情報・録画設定・ステータス管理。自動予約ルールから生成された予約は、コメントの `自動予約ルール ID:{id}` から `getRecordingRuleId()` で生成元のルールを判別する。部分一致では ID:1 と ID:12 を区別できないため、必ずこのメソッドか `filterByRecordingRule()` を使う）
     - `MirakurunRecordingRule.py`: キーワード自動予約ルールを管理するモデル（`ProgramSearchCondition` + `RecordSettings` を JSON で保存）
+    - `ReservationConditionArchive.py`: 無効化したキーワード自動予約条件をアーカイブしたことを、録画バックエンドとルール ID の組ごとに保持するモデル（EDCB の自動予約条件には独自情報を保存できないため KonomiTV 側で保持する）
     - `Channel.py`: チャンネル情報を管理するモデル（放送局情報、チャンネル番号、ロゴ、ストリーム設定など）
     - `Program.py`: 放送番組情報を管理するモデル（番組メタデータ、EPG 番組情報、タイトル、番組詳細、ジャンルなど）
     - `RecordedProgram.py`: 録画済み番組のメタデータを管理するモデル（EPG 録画番組情報、録画開始/終了時刻など）
