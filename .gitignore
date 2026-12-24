@@ -42,6 +42,8 @@ cover/
 
 # Django stuff:
 *.log
+# 日次ローテーションで gzip 圧縮されたログのアーカイブ
+server/logs/archives/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
