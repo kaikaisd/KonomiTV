@@ -30,7 +30,8 @@
                     <div class="settings__item-heading">Bot トークン</div>
                     <div class="settings__item-label">
                         @BotFather から取得した Bot トークンを入力してください。<br>
-                        形式の例: <code>1234567890:ABCDefgh-ijklMNOPqrstUVWXyz</code>
+                        形式の例: <code>1234567890:ABCDefgh-ijklMNOPqrstUVWXyz</code><br>
+                        保存済みのトークンは、安全のため実際の値の代わりに固定の文字列で表示されます。変更しない場合はそのまま保存してください。
                     </div>
                     <v-text-field class="settings__item-form" color="primary" variant="outlined" hide-details
                         :density="is_form_dense ? 'compact' : 'default'"

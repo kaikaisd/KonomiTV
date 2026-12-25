@@ -137,6 +137,32 @@ def RestoreBackupTargetSecrets(server_settings_raw: dict[str, Any], current_sett
                 headers_raw[name] = current_target.webdav_extra_headers[name]
 
 
+def RestoreTelegramBotToken(server_settings_raw: dict[str, Any], current_settings: ServerSettings) -> None:
+    """
+    サーバー設定更新 API に送られてきた設定のうち、BACKUP_SECRET_PLACEHOLDER のまま送り返された Telegram Bot トークンを、保存済みの値に戻す。
+    サーバー設定取得 API は Bot トークンそのものを返さないため、トークンを変更せずに保存した場合はこの固定の文字列がそのまま送り返される。
+
+    Args:
+        server_settings_raw (dict[str, Any]): サーバー設定更新 API に送られてきた設定 (その場で書き換える)
+        current_settings (ServerSettings): 保存済みのサーバー設定
+
+    Raises:
+        HTTPException: Bot トークンが保存されていないのに BACKUP_SECRET_PLACEHOLDER が送られてきた場合
+    """
+
+    notification_raw = server_settings_raw.get('notification')
+    # 固定の文字列のまま送り返された場合以外 (新しく入力されたトークンや空文字) はそのまま保存する
+    if not isinstance(notification_raw, dict) or notification_raw.get('telegram_bot_token') != BACKUP_SECRET_PLACEHOLDER:
+        return
+    # 保存済みのトークンがないのに固定の文字列が送られてきた場合、固定の文字列をトークンとして保存してしまわないようエラーにする
+    if current_settings.notification.telegram_bot_token == '':
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'Saved Telegram bot token was not found. Please enter it again',
+        )
+    notification_raw['telegram_bot_token'] = current_settings.notification.telegram_bot_token
+
+
 def GetClientSettingsUpdateLock(user_id: int) -> asyncio.Lock:
     """
     ユーザー単位でクライアント設定更新を直列化するためのロックを取得する。
@@ -301,7 +327,8 @@ async def ServerSettingsAPI(
     現在稼働中の KonomiTV サーバーのサーバー設定を取得する。<br>
     Docker 環境では、パス指定の項目は Docker 環境向けの Prefix (/host-rootfs) が付与された状態で返される。<br>
     録画ファイルのバックアップ先 (backup.targets) は、管理者アカウントでログインしている場合のみ返す。
-    その場合も、保存済みのパスワードなどの認証情報は実際の値の代わりに固定の文字列で返す。
+    その場合も、保存済みのパスワードなどの認証情報は実際の値の代わりに固定の文字列で返す。<br>
+    Telegram 通知の Bot トークン (notification.telegram_bot_token) も、管理者以外には空文字を、管理者には設定されている場合のみ固定の文字列を返す。
     """
 
     # SaveConfig() はディスクのみ更新し、インメモリの _CONFIG は更新しないため、
@@ -309,14 +336,19 @@ async def ServerSettingsAPI(
     server_settings = ReadCurrentConfig()
 
     # バックアップ先の設定には NAS やクラウドストレージの認証情報が含まれるため、管理者以外には一切返さない
+    ## Telegram の Bot トークンも、知られると Bot を乗っ取られるため、管理者以外には空文字を返す
     if current_admin_user is None:
         backup_settings = server_settings.backup.model_copy(update={'targets': []})
+        telegram_bot_token = ''
     # 管理者にも、保存済みの認証情報そのものは返さない (ブラウザのメモリや開発者ツールに残さないようにする)
+    ## Bot トークンは、設定されている場合のみ固定の文字列に置き換える (未設定の場合は空文字のまま返し、未設定と区別できるようにする)
     else:
         backup_settings = server_settings.backup.model_copy(update={
             'targets': [MaskBackupTargetSecrets(target) for target in server_settings.backup.targets],
         })
-    return server_settings.model_copy(update={'backup': backup_settings})
+        telegram_bot_token = BACKUP_SECRET_PLACEHOLDER if server_settings.notification.telegram_bot_token != '' else ''
+    notification_settings = server_settings.notification.model_copy(update={'telegram_bot_token': telegram_bot_token})
+    return server_settings.model_copy(update={'backup': backup_settings, 'notification': notification_settings})
 
 
 @router.put(
@@ -337,8 +369,10 @@ async def ServerSettingsUpdateAPI(
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
 
-    # 固定の文字列のまま送り返されたバックアップ先の認証情報を、保存済みの値に戻す
-    RestoreBackupTargetSecrets(server_settings_raw, ReadCurrentConfig())
+    # 固定の文字列のまま送り返されたバックアップ先の認証情報と Telegram の Bot トークンを、保存済みの値に戻す
+    current_settings = ReadCurrentConfig()
+    RestoreBackupTargetSecrets(server_settings_raw, current_settings)
+    RestoreTelegramBotToken(server_settings_raw, current_settings)
 
     # バックエンド接続確認をスキップしてバリデーションを実行する
     # 接続確認 (EDCB/Mirakurun の疎通確認) はサーバー起動時に一度実施済みであり、
