@@ -35,12 +35,17 @@ const aribVfsWorkerPlugin = {
 
 // Vite の設定
 // https://vitejs.dev/config/
+// クライアントに埋め込む KonomiTV のバージョン
+// yarn v1 が設定する npm_package_version は、package.json の version を semver として正規化した値になる
+// "0.14.10.mirakurun" のような semver ではないバージョンは "0.14.1-0.mirakurun" に書き換えられてしまうため、package.json を直接読む
+const konomiTVVersion: string = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf-8')).version;
+
 export default defineConfig({
     // バージョン情報をビルド時に埋め込む
     // ref: https://stackoverflow.com/a/68093777/17124142
     define: {
         'process.env': {},  // これがないと assert がエラーになる
-        'import.meta.env.KONOMITV_VERSION': JSON.stringify(process.env.npm_package_version),
+        'import.meta.env.KONOMITV_VERSION': JSON.stringify(konomiTVVersion),
     },
     // ビルドの設定
     build: {
