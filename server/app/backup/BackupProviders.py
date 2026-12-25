@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
+import threading
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
@@ -15,6 +18,7 @@ import anyio
 import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config as BotocoreConfig
+from botocore.exceptions import ClientError
 
 from app import logging
 from app.config import ServerSettingsBackupTarget
@@ -46,6 +50,14 @@ def ValidateBackupTarget(target: ServerSettingsBackupTarget) -> str | None:
             return 'webdav_url must be a Nextcloud files URL (.../remote.php/dav/files/USER/...) to use Nextcloud chunked upload.'
         return None
 
+    if target.type == 'Folder':
+        if target.folder_path.strip() == '':
+            return 'folder_path is not set.'
+        # 相対パスだと KonomiTV サーバーの作業フォルダ基準になり、意図しない場所へコピーしてしまうため、絶対パスに限る
+        if Path(target.folder_path).is_absolute() is False:
+            return 'folder_path must be an absolute path.'
+        return None
+
     # S3 互換ストレージ
     if target.s3_bucket.strip() == '':
         return 's3_bucket is not set.'
@@ -68,6 +80,7 @@ def BuildRemotePath(target: ServerSettingsBackupTarget, relative_path: PurePosix
 
     Returns:
         str: 先頭にスラッシュを含まない保存先パス (例: "recordings/2026/hoge.m2ts")
+            Folder では、このパスを folder_path からの相対パスとして扱う
     """
 
     prefix = target.remote_prefix.replace('\\', '/').strip('/')
@@ -75,7 +88,104 @@ def BuildRemotePath(target: ServerSettingsBackupTarget, relative_path: PurePosix
     return f'{prefix}/{remote_path}' if prefix != '' else remote_path
 
 
-async def _ReadFileChunks(file_path: Path, offset: int, length: int, read_size: int = 1024 * 1024) -> AsyncIterator[bytes]:
+class BandwidthLimiter:
+    """
+    1 つのバックアップ先へのアップロード速度を、設定した上限以下に抑える。
+    同じバックアップ先へ同時に送る複数のアップロードで 1 つのインスタンスを共有し、合計の速度を上限以下にする。
+    S3 のアップロードは boto3 の複数のスレッドから呼ばれるため、スレッドセーフに実装している。
+    """
+
+    # 一時的に上限を超えて送ることを許す時間 (秒)
+    ## しばらく送っていなかった後に、その分をまとめて送って上限を大きく超えないよう、貯められる余裕をこの時間分に限る
+    MAX_BURST_SECONDS: ClassVar[float] = 1.0
+
+
+    def __init__(self, bytes_per_second: float) -> None:
+        """
+        BandwidthLimiter を初期化する。
+
+        Args:
+            bytes_per_second (float): アップロード速度の上限 (バイト/秒, 0 より大きい値)
+        """
+
+        # アップロード速度の上限 (バイト/秒) (reserve() から参照される)
+        self.bytes_per_second = bytes_per_second
+        # これまでに送ったデータを上限の速度で送り終える予定の時刻 (time.monotonic() の値)
+        ## reserve() のたびに、送るデータの量に応じて先へ進める
+        ## 送り始めにも MAX_BURST_SECONDS 分の余裕を持たせ、しばらく送っていなかった場合と同じ扱いにする
+        self._next_available_at = time.monotonic() - self.MAX_BURST_SECONDS
+        # _next_available_at を複数のスレッド・タスクから同時に更新しないためのロック
+        self._lock = threading.Lock()
+
+
+    def reserve(self, size: int) -> float:
+        """
+        size バイトを送ることを予約し、上限の速度に収めるために待つべき秒数を返す。
+
+        Args:
+            size (int): これから送る (または送った) データの量 (バイト)
+
+        Returns:
+            float: 待つべき秒数 (待つ必要がない場合は 0)
+        """
+
+        with self._lock:
+            now = time.monotonic()
+            # しばらく送っていなかった場合でも、貯められる余裕は MAX_BURST_SECONDS 分までにする
+            start_at = max(self._next_available_at, now - self.MAX_BURST_SECONDS)
+            self._next_available_at = start_at + size / self.bytes_per_second
+            return max(self._next_available_at - now, 0.0)
+
+
+    async def wait(self, size: int) -> None:
+        """
+        size バイトを送る前に、上限の速度に収まるまで待つ (非同期版)。
+
+        Args:
+            size (int): これから送るデータの量 (バイト)
+        """
+
+        delay = self.reserve(size)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
+    def waitSync(self, size: int) -> None:
+        """
+        size バイトを送る前 (または送った後) に、上限の速度に収まるまで待つ (同期版、別スレッドで実行される処理から呼ぶ)。
+
+        Args:
+            size (int): これから送る (または送った) データの量 (バイト)
+        """
+
+        delay = self.reserve(size)
+        if delay > 0:
+            time.sleep(delay)
+
+
+def CreateBandwidthLimiter(target: ServerSettingsBackupTarget) -> BandwidthLimiter | None:
+    """
+    バックアップ先の設定に応じて、アップロード速度の上限を守るための BandwidthLimiter を生成する。
+
+    Args:
+        target (ServerSettingsBackupTarget): バックアップ先の設定
+
+    Returns:
+        BandwidthLimiter | None: 速度の上限を設定していない (0) 場合は None
+    """
+
+    if target.max_upload_speed_mb <= 0:
+        return None
+    return BandwidthLimiter(target.max_upload_speed_mb * 1024 * 1024)
+
+
+async def _ReadFileChunks(
+    file_path: Path,
+    offset: int,
+    length: int,
+    limiter: BandwidthLimiter | None = None,
+    read_size: int = 1024 * 1024,
+) -> AsyncIterator[bytes]:
     """
     ファイルの指定範囲を、メモリに一度に読み込まずに少しずつ読み出す。
 
@@ -83,6 +193,7 @@ async def _ReadFileChunks(file_path: Path, offset: int, length: int, read_size: 
         file_path (Path): 読み出すファイルのパス
         offset (int): 読み出しを開始する位置 (バイト)
         length (int): 読み出す長さ (バイト)
+        limiter (BandwidthLimiter | None): アップロード速度の上限 (None の場合は無制限)
         read_size (int): 1 回に読み出す長さ (バイト)
 
     Yields:
@@ -93,6 +204,10 @@ async def _ReadFileChunks(file_path: Path, offset: int, length: int, read_size: 
     async with await anyio.open_file(file_path, 'rb') as file:
         await file.seek(offset)
         while remaining > 0:
+            # 速度の上限がある場合は、読み出す前に上限に収まるまで待つ
+            ## 読み出しを待たせることで、HTTP の送信も同じ速度に抑えられる
+            if limiter is not None:
+                await limiter.wait(min(read_size, remaining))
             data = await file.read(min(read_size, remaining))
             if not data:
                 raise BackupUploadError(f'File ended before the expected size: {file_path}')
@@ -105,16 +220,20 @@ class BackupProvider(ABC):
     録画ファイルを 1 つのバックアップ先へアップロードするクラスの基底クラス。
     """
 
-    def __init__(self, target: ServerSettingsBackupTarget) -> None:
+    def __init__(self, target: ServerSettingsBackupTarget, limiter: BandwidthLimiter | None = None) -> None:
         """
         BackupProvider を初期化する。
 
         Args:
             target (ServerSettingsBackupTarget): バックアップ先の設定
+            limiter (BandwidthLimiter | None): アップロード速度の上限 (None の場合は無制限)
+                同じバックアップ先へ同時に送るアップロードで、同じインスタンスを共有する
         """
 
-        # バックアップ先の設定 (upload() から参照される)
+        # バックアップ先の設定 (upload() / getRemoteFileSize() から参照される)
         self.target = target
+        # アップロード速度の上限 (upload() から参照される。None の場合は無制限)
+        self.limiter = limiter
 
 
     @abstractmethod
@@ -129,6 +248,23 @@ class BackupProvider(ABC):
 
         Raises:
             BackupUploadError: アップロードに失敗した場合
+        """
+
+
+    @abstractmethod
+    async def getRemoteFileSize(self, remote_path: str) -> int | None:
+        """
+        バックアップ先に既にあるファイルのサイズを取得する。
+        skip_existing が有効な場合に、同じファイルを送り直さないかの判定に使う。
+
+        Args:
+            remote_path (str): バックアップ先での保存先パス (BuildRemotePath() の戻り値)
+
+        Returns:
+            int | None: ファイルのサイズ (バイト)。ファイルが存在しない場合は None
+
+        Raises:
+            BackupUploadError: バックアップ先への問い合わせに失敗した場合
         """
 
 
@@ -294,8 +430,30 @@ class WebDAVBackupProvider(BackupProvider):
                     await self.__request(
                         session, 'PUT', self.__buildURL(remote_path), (200, 201, 204),
                         headers = {'Content-Length': str(file_size), 'Content-Type': 'application/octet-stream'},
-                        data = _ReadFileChunks(local_path, 0, file_size),
+                        data = _ReadFileChunks(local_path, 0, file_size, self.limiter),
                     )
+            except aiohttp.ClientError as ex:
+                raise BackupUploadError(f'WebDAV request failed: {ex}') from ex
+
+
+    async def getRemoteFileSize(self, remote_path: str) -> int | None:
+        """
+        WebDAV サーバー上に既にあるファイルのサイズを取得する。
+
+        Args:
+            remote_path (str): バックアップ先での保存先パス
+
+        Returns:
+            int | None: ファイルのサイズ (バイト)。ファイルが存在しない場合は None
+
+        Raises:
+            BackupUploadError: 問い合わせに失敗した場合
+        """
+
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=self.SOCKET_TIMEOUT_SECONDS)
+        async with aiohttp.ClientSession(headers=self.__buildHeaders(), timeout=timeout) as session:
+            try:
+                return await self.__getRemoteFileSize(session, self.__buildURL(remote_path))
             except aiohttp.ClientError as ex:
                 raise BackupUploadError(f'WebDAV request failed: {ex}') from ex
 
@@ -398,7 +556,7 @@ class WebDAVBackupProvider(BackupProvider):
                             'Content-Range': f'bytes {uploaded_size}-{uploaded_size + length - 1}/{file_size}',
                             'Content-Type': 'application/octet-stream',
                         },
-                        data = _ReadFileChunks(local_path, uploaded_size, length),
+                        data = _ReadFileChunks(local_path, uploaded_size, length, self.limiter),
                     )
                     # サーバーが Content-Range に従って書き足したかを、一時ファイルのサイズで確かめる
                     ## Content-Range を無視するサーバーでは、PUT のたびにファイル全体がそのチャンクで上書きされてしまう
@@ -478,7 +636,7 @@ class WebDAVBackupProvider(BackupProvider):
                 await self.__request(
                     session, 'PUT', f'{upload_url}/{chunk_index:05d}', (201, 204),
                     headers = {**common_headers, 'Content-Length': str(length), 'Content-Type': 'application/octet-stream'},
-                    data = _ReadFileChunks(local_path, offset, length),
+                    data = _ReadFileChunks(local_path, offset, length, self.limiter),
                 )
             await self.__request(session, 'MOVE', f'{upload_url}/.file', (201, 204), headers=common_headers)
         except BaseException:
@@ -573,10 +731,14 @@ class S3BackupProvider(BackupProvider):
         if storage_class is not None:
             extra_args['StorageClass'] = storage_class
         try:
+            # 速度の上限がある場合は、boto3 が送信したデータ量を知らせるコールバックで、送信したスレッドを待たせる
+            ## コールバックは各パートを送る boto3 のスレッドから呼ばれるため、そのスレッドの次の送信が遅れ、全体の速度が上限に収まる
+            limiter = self.limiter
             client.upload_file(
                 str(local_path), self.target.s3_bucket, remote_path,
                 ExtraArgs = extra_args,
                 Config = self.TRANSFER_CONFIG,
+                Callback = limiter.waitSync if limiter is not None else None,
             )
             # アップロードされたオブジェクトのサイズが録画ファイルと一致するかを確認する
             ## マルチパートアップロードの ETag は MD5 ではないため、サイズで検証する
@@ -605,17 +767,207 @@ class S3BackupProvider(BackupProvider):
         await asyncio.to_thread(self.__uploadSync, local_path, remote_path, file_size)
 
 
-def CreateBackupProvider(target: ServerSettingsBackupTarget) -> BackupProvider:
+    def __getRemoteFileSizeSync(self, remote_path: str) -> int | None:
+        """
+        S3 互換ストレージに既にあるオブジェクトのサイズを取得する (同期関数)。
+
+        Args:
+            remote_path (str): バックアップ先でのオブジェクトキー
+
+        Returns:
+            int | None: オブジェクトのサイズ (バイト)。オブジェクトが存在しない場合は None
+        """
+
+        try:
+            head = self.__createClient().head_object(Bucket=self.target.s3_bucket, Key=remote_path)
+        except ClientError as ex:
+            # オブジェクトが存在しない場合は 404 (HEAD リクエストのためエラーコードは本文ではなくステータスコードで返る)
+            if str(ex.response.get('Error', {}).get('Code', '')) in ('404', 'NoSuchKey', 'NotFound'):
+                return None
+            raise BackupUploadError(f'S3 HEAD request failed: {ex}') from ex
+        except Exception as ex:
+            raise BackupUploadError(f'S3 HEAD request failed: {ex}') from ex
+        return int(head.get('ContentLength', -1))
+
+
+    async def getRemoteFileSize(self, remote_path: str) -> int | None:
+        """
+        S3 互換ストレージに既にあるオブジェクトのサイズを取得する。
+
+        Args:
+            remote_path (str): バックアップ先でのオブジェクトキー
+
+        Returns:
+            int | None: オブジェクトのサイズ (バイト)。オブジェクトが存在しない場合は None
+
+        Raises:
+            BackupUploadError: 問い合わせに失敗した場合
+        """
+
+        return await asyncio.to_thread(self.__getRemoteFileSizeSync, remote_path)
+
+
+class FolderBackupProvider(BackupProvider):
+    """
+    サーバーからアクセスできるフォルダ (マウントした NAS の共有フォルダ・外付けディスクなど) へ録画ファイルをコピーするクラス。
+    コピー先と同じフォルダの一時ファイルに書き足していき、書き終えたら本来のファイル名に変更する。
+    途中で中断しても、次回は一時ファイルの続きからコピーを再開する (robocopy の /Z に相当)。
+    """
+
+    # 1 回に読み書きする長さ (バイト)
+    COPY_BUFFER_SIZE: ClassVar[int] = 4 * 1024 * 1024
+
+
+    def __resolveDestination(self, remote_path: str) -> tuple[Path, Path]:
+        """
+        コピー先のフォルダと、コピー先のファイルのパスを求める。
+
+        Args:
+            remote_path (str): folder_path からの相対パス (BuildRemotePath() の戻り値)
+
+        Returns:
+            tuple[Path, Path]: コピー先のフォルダ (folder_path) と、コピー先のファイルのパス
+
+        Raises:
+            BackupUploadError: 相対パスがコピー先のフォルダの外を指している場合
+        """
+
+        root = Path(self.target.folder_path)
+        relative_path = PurePosixPath(remote_path)
+        # 録画フォルダからの相対パスに ".." が含まれることは通常ないが、コピー先のフォルダの外へ書き込まないよう念のため確認する
+        if relative_path.is_absolute() or '..' in relative_path.parts:
+            raise BackupUploadError(f'Invalid destination path: {remote_path}')
+        return root, root.joinpath(*relative_path.parts)
+
+
+    def __uploadSync(self, local_path: Path, remote_path: str, file_size: int) -> None:
+        """
+        録画ファイルをコピー先のフォルダへコピーする (同期関数、別スレッドで実行される)。
+
+        Args:
+            local_path (Path): コピーする録画ファイルのパス
+            remote_path (str): folder_path からの相対パス
+            file_size (int): コピーする録画ファイルのサイズ (バイト)
+        """
+
+        root, destination = self.__resolveDestination(remote_path)
+        # コピー先のフォルダ自体は作成しない
+        ## NAS の共有フォルダがマウントされていないときに作成すると、ローカルディスク上のマウントポイントに書き込んでしまうため
+        if root.is_dir() is False:
+            raise BackupUploadError(f'folder_path does not exist or is not a folder (is the share mounted?): {root}')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+        # 一時ファイルは WebDAV の ContentRange 方式と同じく、コピー先のパスとファイルサイズのハッシュから短い名前を作る
+        partial_key = hashlib.sha1(f'{remote_path}\n{file_size}'.encode()).hexdigest()[:16]
+        partial_path = destination.with_name(f'.konomitv-upload-{partial_key}.partial')
+
+        # 前回中断した一時ファイルがあれば、その続きからコピーする
+        copied_size = partial_path.stat().st_size if partial_path.exists() else 0
+        if copied_size > file_size:
+            # 録画ファイルより大きい一時ファイルは壊れているため、削除して最初からコピーし直す
+            logging.warning(
+                f'[FolderBackupProvider] Partial copy is larger than the recording. Restarting from the beginning. '
+                f'[partial: {copied_size} bytes, file: {file_size} bytes]'
+            )
+            partial_path.unlink()
+            copied_size = 0
+        if copied_size > 0:
+            logging.info(
+                f'[FolderBackupProvider] Resuming copy of {remote_path} from '
+                f'{copied_size / 1024 / 1024:.1f} MB / {file_size / 1024 / 1024:.1f} MB.'
+            )
+
+        # 追記モードで開き、録画ファイルの同じ位置から続きを書き足す
+        with open(local_path, 'rb') as source, open(partial_path, 'ab') as partial:
+            source.seek(copied_size)
+            while copied_size < file_size:
+                length = min(self.COPY_BUFFER_SIZE, file_size - copied_size)
+                if self.limiter is not None:
+                    self.limiter.waitSync(length)
+                data = source.read(length)
+                if not data:
+                    raise BackupUploadError(f'File ended before the expected size: {local_path}')
+                partial.write(data)
+                copied_size += len(data)
+            # 本来のファイル名に変更する前に、書き込んだ内容をディスク (NAS) まで確実に書き出す
+            partial.flush()
+            os.fsync(partial.fileno())
+
+        # 一時ファイルのサイズが録画ファイルと一致することを確かめてから、本来のファイル名に変更する (同名のファイルがあれば上書きする)
+        partial_size = partial_path.stat().st_size
+        if partial_size != file_size:
+            raise BackupUploadError(f'Copied file size mismatch. [expected: {file_size} bytes, actual: {partial_size} bytes]')
+        os.replace(partial_path, destination)
+
+
+    async def upload(self, local_path: Path, remote_path: str, file_size: int) -> None:
+        """
+        録画ファイルをコピー先のフォルダへコピーする。
+        ファイルの読み書きでイベントループを止めないよう、別スレッドで実行する。
+
+        Args:
+            local_path (Path): コピーする録画ファイルのパス
+            remote_path (str): folder_path からの相対パス
+            file_size (int): コピーする録画ファイルのサイズ (バイト)
+
+        Raises:
+            BackupUploadError: コピー先のフォルダがない場合など、コピーできなかった場合
+            OSError: ファイルの読み書きに失敗した場合
+        """
+
+        await asyncio.to_thread(self.__uploadSync, local_path, remote_path, file_size)
+
+
+    def __getRemoteFileSizeSync(self, remote_path: str) -> int | None:
+        """
+        コピー先のフォルダに既にあるファイルのサイズを取得する (同期関数)。
+
+        Args:
+            remote_path (str): folder_path からの相対パス
+
+        Returns:
+            int | None: ファイルのサイズ (バイト)。ファイルが存在しない場合は None
+        """
+
+        root, destination = self.__resolveDestination(remote_path)
+        if root.is_dir() is False:
+            raise BackupUploadError(f'folder_path does not exist or is not a folder (is the share mounted?): {root}')
+        if destination.is_file() is False:
+            return None
+        return destination.stat().st_size
+
+
+    async def getRemoteFileSize(self, remote_path: str) -> int | None:
+        """
+        コピー先のフォルダに既にあるファイルのサイズを取得する。
+
+        Args:
+            remote_path (str): folder_path からの相対パス
+
+        Returns:
+            int | None: ファイルのサイズ (バイト)。ファイルが存在しない場合は None
+
+        Raises:
+            BackupUploadError: コピー先のフォルダがない場合
+        """
+
+        return await asyncio.to_thread(self.__getRemoteFileSizeSync, remote_path)
+
+
+def CreateBackupProvider(target: ServerSettingsBackupTarget, limiter: BandwidthLimiter | None = None) -> BackupProvider:
     """
     バックアップ先の種類に応じたアップロード用クラスのインスタンスを生成する。
 
     Args:
         target (ServerSettingsBackupTarget): バックアップ先の設定
+        limiter (BandwidthLimiter | None): アップロード速度の上限 (None の場合は無制限)
 
     Returns:
         BackupProvider: アップロード用クラスのインスタンス
     """
 
     if target.type == 'WebDAV':
-        return WebDAVBackupProvider(target)
-    return S3BackupProvider(target)
+        return WebDAVBackupProvider(target, limiter)
+    if target.type == 'Folder':
+        return FolderBackupProvider(target, limiter)
+    return S3BackupProvider(target, limiter)

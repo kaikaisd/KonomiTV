@@ -303,6 +303,71 @@
                     <span class="ml-1">保存先フォルダを追加</span>
                 </v-btn>
             </div>
+            <!-- 録画ファイルのバックアップ (NAS やクラウドストレージの認証情報を含むため、管理者アカウントでログインしている場合のみ表示する) -->
+            <template v-if="is_disabled === false">
+                <div class="settings__content-heading mt-6">
+                    <Icon icon="fluent:cloud-arrow-up-20-filled" width="22px" />
+                    <span class="ml-2">録画ファイルのバックアップ</span>
+                </div>
+                <div class="settings__item">
+                    <div class="settings__item-heading">バックアップ先</div>
+                    <div class="settings__item-label">
+                        録画が完了した録画ファイルを、NAS・外付けディスク・クラウドストレージへ自動でアップロードします。<br>
+                        複数のバックアップ先を設定した場合は、バックアップ先ごとに並行してアップロードします。<br>
+                    </div>
+                    <div class="settings__item-label mt-1">
+                        バックアップの設定は、[サーバー設定を更新] ボタンを押すとサーバーを再起動しなくてもすぐに反映されます。<br>
+                        保存済みのパスワードなどは画面に表示されません。変更する場合のみ入力し直してください。<br>
+                        この項目は、管理者アカウントでログインしているときだけ表示されます。<br>
+                    </div>
+                    <v-expansion-panels class="backup-targets mt-3" multiple>
+                        <v-expansion-panel class="backup-targets__panel" v-for="(target, index) in server_settings.backup.targets"
+                            :key="'backup-target-' + index">
+                            <v-expansion-panel-title class="backup-targets__title">
+                                <div class="backup-targets__switch" @click.stop>
+                                    <v-switch color="primary" density="compact" hide-details v-model="target.enabled"></v-switch>
+                                </div>
+                                <div class="backup-targets__name">{{target.name || '(名前なし)'}}</div>
+                                <v-chip class="backup-targets__type" size="small" variant="tonal">{{getBackupTargetTypeLabel(target.type)}}</v-chip>
+                                <span class="backup-targets__status" v-if="target.enabled === false">無効</span>
+                            </v-expansion-panel-title>
+                            <v-expansion-panel-text>
+                                <BackupTargetSettings v-model="server_settings.backup.targets[index]" :dense="is_form_dense"
+                                    :other-names="server_settings.backup.targets.filter((_, other) => other !== index).map((other) => other.name)" />
+                                <v-btn class="mt-5" color="error" variant="tonal" @click="server_settings.backup.targets.splice(index, 1)">
+                                    <Icon icon="fluent:delete-16-regular" height="18px" />
+                                    <span class="ml-1">このバックアップ先を削除</span>
+                                </v-btn>
+                            </v-expansion-panel-text>
+                        </v-expansion-panel>
+                    </v-expansion-panels>
+                    <v-btn class="mt-3" color="background-lighten-2" variant="flat" height="40px" @click="addBackupTarget()">
+                        <Icon icon="fluent:add-12-filled" height="17px" />
+                        <span class="ml-1">バックアップ先を追加</span>
+                    </v-btn>
+                </div>
+                <div class="settings__item">
+                    <div class="settings__item-heading">バックアップするファイルを確認する間隔 (分)</div>
+                    <div class="settings__item-label">
+                        この間隔で、まだバックアップしていない録画ファイルがないかを確認します。<br>
+                    </div>
+                    <v-text-field class="settings__item-form" color="primary" variant="outlined" hide-details
+                        type="number" min="1" max="1440" :density="is_form_dense ? 'compact' : 'default'"
+                        v-model.number="server_settings.backup.check_interval_minutes">
+                    </v-text-field>
+                </div>
+                <div class="settings__item">
+                    <div class="settings__item-heading">バックアップ済みの録画ファイルを削除できるまでの日数</div>
+                    <div class="settings__item-label">
+                        [今すぐバックアップ] ボタンを押したときに、放送からこの日数以上経ち、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを削除できます。<br>
+                        削除する録画ファイルは、実行前に確認ダイアログで一覧表示されます。<br>
+                    </div>
+                    <v-text-field class="settings__item-form" color="primary" variant="outlined" hide-details
+                        type="number" min="1" max="36500" :density="is_form_dense ? 'compact' : 'default'"
+                        v-model.number="server_settings.backup.cleanup_older_than_days">
+                    </v-text-field>
+                </div>
+            </template>
             <v-btn class="settings__save-button bg-secondary mt-6" variant="flat" @click="updateServerSettings()">
                 <Icon icon="fluent:save-16-filled" class="mr-2" height="23px" />サーバー設定を更新
             </v-btn>
@@ -390,16 +455,16 @@
             <div class="settings__item">
                 <div class="settings__item-heading">録画ファイルを今すぐバックアップ</div>
                 <div class="settings__item-label">
-                    録画が完了した録画ファイルは、通常 {{server_settings.backup.check_interval_minutes}} 分ごとに config.yaml の backup.targets に設定したバックアップ先へ自動でアップロードされます。<br>
+                    録画が完了した録画ファイルは、通常 {{server_settings.backup.check_interval_minutes}} 分ごとに、上の [録画ファイルのバックアップ] で設定したバックアップ先へ自動でアップロードされます。<br>
                     このボタンを押すと、次回の定期実行を待たずに直ちにバックアップを開始します。アップロードに失敗した録画ファイルも再試行します。<br>
                 </div>
                 <div class="settings__item-label mt-1">
                     あわせて、放送から {{server_settings.backup.cleanup_older_than_days}} 日以上経ち、有効なすべてのバックアップ先へのバックアップが完了した録画ファイルを削除できます。<br>
-                    この日数は config.yaml の backup.cleanup_older_than_days で変更できます。<br>
+                    この日数は、上の [録画ファイルのバックアップ] で変更できます。<br>
                     削除する録画ファイルは、実行前に確認ダイアログで一覧表示されます。<br>
                 </div>
                 <div class="settings__item-label mt-1">
-                    アップロードはバックグラウンドで 1 ファイルずつ行われます。進捗はサーバーログで確認できます。<br>
+                    アップロードはバックグラウンドで行われます (同時にアップロードするファイル数はバックアップ先ごとに設定できます)。進捗はサーバーログで確認できます。<br>
                     <strong v-if="has_enabled_backup_targets === false">有効なバックアップ先が設定されていないため、現在は利用できません。</strong>
                 </div>
             </div>
@@ -492,10 +557,11 @@
 import { computed, ref } from 'vue';
 
 import AccountManageSettings from '@/components/Settings/AccountManageSettings.vue';
+import BackupTargetSettings from '@/components/Settings/BackupTargetSettings.vue';
 import ServerLogDialog from '@/components/Settings/ServerLogDialog.vue';
 import Message from '@/message';
 import Maintenance, { IRecordingBackupCleanupCandidates } from '@/services/Maintenance';
-import Settings, { IServerSettings, IServerSettingsDefault } from '@/services/Settings';
+import Settings, { createDefaultBackupTarget, IBackupTarget, IServerSettings, IServerSettingsDefault } from '@/services/Settings';
 import Version from '@/services/Version';
 import useUserStore from '@/stores/UserStore';
 import Utils, { dayjs } from '@/utils';
@@ -573,11 +639,40 @@ user_store.fetchUser().then((user) => {
 
 // サーバー設定を取得
 const server_settings = ref<IServerSettings>(structuredClone(IServerSettingsDefault));
-Settings.fetchServerSettings().then((settings) => {
+async function fetchServerSettings() {
+    const settings = await Settings.fetchServerSettings();
     if (settings) {
+        // バックアップ先の名前を変更しても、サーバーが保存済みの認証情報を探せるよう、取得した時点の名前を記録しておく
+        for (const target of settings.backup.targets) {
+            target.original_name = target.name;
+        }
         server_settings.value = settings;
     }
-});
+}
+fetchServerSettings();
+
+// バックアップ先の種類の表示名
+function getBackupTargetTypeLabel(type: IBackupTarget['type']): string {
+    switch (type) {
+        case 'WebDAV': return 'WebDAV';
+        case 'Folder': return 'フォルダ';
+        case 'S3': return 'Amazon S3';
+        case 'Glacier': return 'S3 Glacier';
+        case 'R2': return 'Cloudflare R2';
+        case 'B2': return 'Backblaze B2';
+        case 'GCSArchive': return 'GCS Archive';
+    }
+}
+
+// バックアップ先を追加する (他のバックアップ先と重ならない名前を付ける)
+function addBackupTarget() {
+    const names = new Set(server_settings.value.backup.targets.map((target) => target.name));
+    let number = server_settings.value.backup.targets.length + 1;
+    while (names.has(`バックアップ先 ${number}`)) {
+        number++;
+    }
+    server_settings.value.backup.targets.push(createDefaultBackupTarget(`バックアップ先 ${number}`));
+}
 
 // サーバー設定を更新する関数
 async function updateServerSettings() {
@@ -598,6 +693,8 @@ async function updateServerSettings() {
     // 再起動するまでは設定データは反映されないため、再起動せずにページをリロードすると反映されてないように見える点に注意
     if (result === true) {
         Message.success('サーバー設定を更新しました。\n変更を反映するためには、KonomiTV サーバーを再起動してください。');
+        // 新しく入力した認証情報を画面から消し、変更後のバックアップ先の名前を記録し直すため、保存した設定を取得し直す
+        await fetchServerSettings();
     }
 }
 
@@ -724,6 +821,39 @@ async function shutdownServer() {
 <style lang="scss" scoped>
 
 // 「今すぐバックアップ」で削除するバックアップ済みの録画ファイルの一覧
+.backup-targets {
+    &__panel {
+        background: rgb(var(--v-theme-background-lighten-1)) !important;
+    }
+
+    &__title {
+        gap: 10px;
+        min-height: 56px;
+    }
+
+    &__switch {
+        flex-shrink: 0;
+    }
+
+    &__name {
+        min-width: 0;
+        font-weight: bold;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__type {
+        flex-shrink: 0;
+    }
+
+    &__status {
+        flex-shrink: 0;
+        font-size: 13px;
+        color: rgb(var(--v-theme-text-darken-1));
+    }
+}
+
 .backup-cleanup-list {
     max-height: 280px;
     overflow-y: auto;

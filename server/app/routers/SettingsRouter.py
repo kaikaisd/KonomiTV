@@ -5,6 +5,7 @@ import weakref
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ValidationError
 
 from app import logging, schemas
@@ -13,6 +14,7 @@ from app.config import (
     ReadCurrentConfig,
     SaveConfig,
     ServerSettings,
+    ServerSettingsBackupTarget,
 )
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
@@ -29,6 +31,110 @@ router = APIRouter(
 # client_settings は JSON カラムのため、同一ユーザーへの並行更新を直列化して read-modify-write の取りこぼしを防ぐ
 ## WeakValueDictionary により、更新が終わって参照されなくなったユーザーのロックは自動的に解放される
 __client_settings_update_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+# サーバー設定取得 API で、保存済みのバックアップ先の認証情報の代わりに返す値
+## 認証情報そのものはブラウザへ送らず、サーバー設定更新 API でこの値のまま送り返された場合は、保存済みの値をそのまま使う
+BACKUP_SECRET_PLACEHOLDER = '__KONOMITV_SAVED_SECRET__'
+
+# バックアップ先の設定のうち、サーバー設定取得 API で隠す認証情報のフィールド
+## webdav_extra_headers の値 (Authorization ヘッダーなど) も、ヘッダーごとに同じ扱いにする
+BACKUP_SECRET_FIELDS: tuple[str, ...] = (
+    'webdav_password',
+    'cloudflare_access_client_secret',
+    's3_secret_access_key',
+)
+
+
+async def GetCurrentAdminUserOrNone(
+    token: Annotated[str | None, Depends(OAuth2PasswordBearer(tokenUrl='users/token', auto_error=False))],
+) -> User | None:
+    """
+    管理者アカウントでログインしている場合はそのユーザーを、ログインしていない場合や管理者でない場合は None を返す。
+    ログインしていなくても利用できる API で、管理者にだけ見せる情報を出し分けるために使う。
+
+    Args:
+        token (str | None): Authorization ヘッダーのアクセストークン (ログインしていない場合は None)
+
+    Returns:
+        User | None: 管理者ユーザー (ログインしていない場合・管理者でない場合・アクセストークンが無効な場合は None)
+    """
+
+    if token is None:
+        return None
+    try:
+        current_user = await GetCurrentUser(token)
+    except HTTPException:
+        # アクセストークンの有効期限切れなどは、ログインしていない場合と同じ扱いにする
+        return None
+    return current_user if current_user.is_admin is True else None
+
+
+def MaskBackupTargetSecrets(target: ServerSettingsBackupTarget) -> ServerSettingsBackupTarget:
+    """
+    バックアップ先の設定の認証情報を、設定されているものだけ BACKUP_SECRET_PLACEHOLDER に置き換えたコピーを返す。
+
+    Args:
+        target (ServerSettingsBackupTarget): バックアップ先の設定
+
+    Returns:
+        ServerSettingsBackupTarget: 認証情報を置き換えたバックアップ先の設定
+    """
+
+    values = target.model_dump()
+    update: dict[str, Any] = {field: BACKUP_SECRET_PLACEHOLDER for field in BACKUP_SECRET_FIELDS if values[field] != ''}
+    update['webdav_extra_headers'] = {name: BACKUP_SECRET_PLACEHOLDER for name in target.webdav_extra_headers}
+    return target.model_copy(update=update)
+
+
+def RestoreBackupTargetSecrets(server_settings_raw: dict[str, Any], current_settings: ServerSettings) -> None:
+    """
+    サーバー設定更新 API に送られてきた設定のうち、BACKUP_SECRET_PLACEHOLDER のまま送り返された認証情報を、保存済みの値に戻す。
+    バックアップ先の名前を変更した場合も追えるよう、クライアントが送る original_name (変更前の名前) があればそれで保存済みの設定を探す。
+
+    Args:
+        server_settings_raw (dict[str, Any]): サーバー設定更新 API に送られてきた設定 (その場で書き換える)
+        current_settings (ServerSettings): 保存済みのサーバー設定
+
+    Raises:
+        HTTPException: 保存済みの値に戻せない BACKUP_SECRET_PLACEHOLDER が含まれていた場合
+    """
+
+    backup_raw = server_settings_raw.get('backup')
+    if not isinstance(backup_raw, dict) or not isinstance(backup_raw.get('targets'), list):
+        return
+    current_targets = {target.name: target for target in current_settings.backup.targets}
+
+    for target_raw in backup_raw['targets']:
+        if not isinstance(target_raw, dict):
+            continue
+        # original_name は保存済みの設定を探すためだけに使うため、ここで取り除く
+        original_name = target_raw.pop('original_name', None) or target_raw.get('name')
+        current_target = current_targets.get(str(original_name))
+
+        # 認証情報のフィールド
+        for field in BACKUP_SECRET_FIELDS:
+            if target_raw.get(field) != BACKUP_SECRET_PLACEHOLDER:
+                continue
+            if current_target is None:
+                raise HTTPException(
+                    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail = f'Saved secret for backup target "{original_name}" was not found. Please enter it again',
+                )
+            target_raw[field] = current_target.model_dump()[field]
+
+        # 任意の HTTP ヘッダー (ヘッダー名ごとに保存済みの値へ戻す)
+        headers_raw = target_raw.get('webdav_extra_headers')
+        if isinstance(headers_raw, dict):
+            for name, value in list(headers_raw.items()):
+                if value != BACKUP_SECRET_PLACEHOLDER:
+                    continue
+                if current_target is None or name not in current_target.webdav_extra_headers:
+                    raise HTTPException(
+                        status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail = f'Saved header "{name}" for backup target "{original_name}" was not found. Please enter it again',
+                    )
+                headers_raw[name] = current_target.webdav_extra_headers[name]
 
 
 def GetClientSettingsUpdateLock(user_id: int) -> asyncio.Lock:
@@ -188,15 +294,29 @@ async def WatchedHistoryUpdateAPI(
     response_description = '現在稼働中の KonomiTV サーバーのサーバー設定。',
     response_model = ServerSettings,
 )
-async def ServerSettingsAPI():
+async def ServerSettingsAPI(
+    current_admin_user: Annotated[User | None, Depends(GetCurrentAdminUserOrNone)],
+):
     """
     現在稼働中の KonomiTV サーバーのサーバー設定を取得する。<br>
     Docker 環境では、パス指定の項目は Docker 環境向けの Prefix (/host-rootfs) が付与された状態で返される。<br>
+    録画ファイルのバックアップ先 (backup.targets) は、管理者アカウントでログインしている場合のみ返す。
+    その場合も、保存済みのパスワードなどの認証情報は実際の値の代わりに固定の文字列で返す。
     """
 
     # SaveConfig() はディスクのみ更新し、インメモリの _CONFIG は更新しないため、
     # 設定保存後すぐにページをリロードしても最新値が反映されるよう ReadCurrentConfig() を使う
-    return ReadCurrentConfig()
+    server_settings = ReadCurrentConfig()
+
+    # バックアップ先の設定には NAS やクラウドストレージの認証情報が含まれるため、管理者以外には一切返さない
+    if current_admin_user is None:
+        backup_settings = server_settings.backup.model_copy(update={'targets': []})
+    # 管理者にも、保存済みの認証情報そのものは返さない (ブラウザのメモリや開発者ツールに残さないようにする)
+    else:
+        backup_settings = server_settings.backup.model_copy(update={
+            'targets': [MaskBackupTargetSecrets(target) for target in server_settings.backup.targets],
+        })
+    return server_settings.model_copy(update={'backup': backup_settings})
 
 
 @router.put(
@@ -216,6 +336,9 @@ async def ServerSettingsUpdateAPI(
 
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
+
+    # 固定の文字列のまま送り返されたバックアップ先の認証情報を、保存済みの値に戻す
+    RestoreBackupTargetSecrets(server_settings_raw, ReadCurrentConfig())
 
     # バックエンド接続確認をスキップしてバリデーションを実行する
     # 接続確認 (EDCB/Mirakurun の疎通確認) はサーバー起動時に一度実施済みであり、

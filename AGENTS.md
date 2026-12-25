@@ -93,6 +93,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理。自動予約ルール一覧は有効/無効/アーカイブに分けて表示し、各ルールから追加された録画予約を録画予約一覧と同じ表示で展開できる）
     - `Settings/`: アプリケーション設定ページ
       - `Notification.vue`: Telegram 通知設定ページ（Bot トークン・チャット ID・テンプレート・プレビュー UI）
+      - `Server.vue`: サーバー設定ページ（録画ファイルのバックアップ先の設定は、管理者アカウントでログインしている場合のみ表示する。各バックアップ先の入力欄は `components/Settings/BackupTargetSettings.vue`）
     - `Login.vue`: ログインページ
     - `Register.vue`: アカウント登録ページ
     - `MyList.vue`: マイリストページ
@@ -153,7 +154,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `NiconicoRouter.py`: ニコニコ実況連携 API
     - `BangumiRouter.py`: Bangumi (bgm.tv) 連携 API（個人アクセストークン認証・録画視聴進捗の送信・連携解除）
     - `UsersRouter.py`: ユーザーアカウント管理 API
-    - `SettingsRouter.py`: クライアント・サーバー設定管理 API（Telegram テスト通知 `POST /notification/test`・テンプレート検証 `POST /notification/validate-template` を含む）
+    - `SettingsRouter.py`: クライアント・サーバー設定管理 API（Telegram テスト通知 `POST /notification/test`・テンプレート検証 `POST /notification/validate-template` を含む）。サーバー設定取得 API はログインなしでも呼べるため、録画ファイルのバックアップ先 (`backup.targets`) は管理者にだけ返し、管理者にもパスワードなどの認証情報は `BACKUP_SECRET_PLACEHOLDER` に置き換えて返す。更新 API はこの値のまま送り返された認証情報を保存済みの値に戻す (名前を変更したバックアップ先は、クライアントが送る `original_name` で保存済みの設定を探す)
     - `MaintenanceRouter.py`: サーバーメンテナンス用 API（録画ファイルのバックアップ状況の取得・失敗したバックアップの再試行・設定画面の「今すぐバックアップ」ボタンから呼ばれる即時バックアップと、放送から config.yaml の `backup.cleanup_older_than_days` 日 (既定 90 日) 以上経ち有効なすべてのバックアップ先へのバックアップが完了した録画の削除を含む）
     - `VersionRouter.py`: バージョン情報 API
   - `models/`: データベースモデルとスキーマ
@@ -193,8 +194,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）
     - `TSRecordingProcessor.py`: 録画中の MPEG-TS を 1 パケットずつ検査し、ドロップ・エラー・スクランブルを集計して EDCB 互換の `.err` ファイルに書き出すクラス（録画予約で「録画しない」とした字幕・データ放送のストリームを取り除き、PMT を書き換える処理を含む）と、`.err` ファイルの読み取り関数
   - `backup/`: 録画ファイルのバックアップ・同期の実装
-    - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード・Synology DSM / Apache mod_dav 向けの Content-Range による再開可能なアップロード対応 / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）
-    - `RecordingBackupTask.py`: 録画が完了した録画ファイルを、`config.yaml` の `backup.targets` の各バックアップ先へ 1 つずつ順にアップロードし、失敗時は間隔を空けて再試行するバックグラウンドタスク
+    - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード・Synology DSM / Apache mod_dav 向けの Content-Range による再開可能なアップロード対応 / Folder: マウントした共有フォルダ・外付けディスクへの再開可能なコピー (コピー先のフォルダ自体は作成しない) / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）と、バックアップ先ごとのアップロード速度の上限 (`BandwidthLimiter`)・既存ファイルのサイズ確認 (`getRemoteFileSize()`)
+    - `RecordingBackupTask.py`: 録画が完了した録画ファイルを、`config.yaml` の `backup.targets` の各バックアップ先へアップロードし、失敗時は間隔を空けて再試行するバックグラウンドタスク（バックアップ先ごとに並行して処理し、1 つのバックアップ先の中では `parallel_uploads` 個まで同時にアップロードする。`pause_while_recording` が有効なバックアップ先では録画中に新しいアップロードを始めず、`skip_existing` が有効なバックアップ先では同じサイズのファイルが既にあればアップロードせずに完了扱いにする）
   - `metadata/`: 録画番組データから番組情報などのメタデータを抽出・保存するための実装
     - `RecordedScanTask.py`: 録画フォルダの監視とメタデータの DB への同期を行うタスク
     - `MetadataAnalyzer.py`: 録画ファイルのメタデータを解析するクラス

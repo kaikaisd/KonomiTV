@@ -169,9 +169,13 @@ export interface IServerSettings {
 export interface IBackupTarget {
     name: string;
     enabled: boolean;
-    type: 'WebDAV' | 'S3' | 'R2' | 'B2' | 'Glacier' | 'GCSArchive';
+    type: 'WebDAV' | 'Folder' | 'S3' | 'R2' | 'B2' | 'Glacier' | 'GCSArchive';
     remote_prefix: string;
     include_existing: boolean;
+    parallel_uploads: number;
+    pause_while_recording: boolean;
+    max_upload_speed_mb: number;
+    skip_existing: boolean;
     webdav_url: string;
     webdav_username: string;
     webdav_password: string;
@@ -180,12 +184,56 @@ export interface IBackupTarget {
     webdav_extra_headers: {[key: string]: string};
     webdav_chunked_upload: 'None' | 'Nextcloud' | 'ContentRange';
     webdav_chunk_size_mb: number;
+    folder_path: string;
     s3_endpoint_url: string;
     s3_region: string;
     s3_bucket: string;
     s3_access_key_id: string;
     s3_secret_access_key: string;
     s3_storage_class: string;
+    // 以下はクライアント側でのみ使う項目 (サーバー側の ServerSettingsBackupTarget には存在しない)
+    // 設定画面でバックアップ先の名前を変更した場合に、サーバーが保存済みの認証情報を探すための変更前の名前
+    original_name?: string;
+}
+
+/**
+ * サーバー設定取得 API が、保存済みのバックアップ先の認証情報 (パスワードなど) の代わりに返す値
+ * この値のままサーバー設定更新 API に送り返すと、サーバーは保存済みの値をそのまま使う
+ */
+export const BACKUP_SECRET_PLACEHOLDER = '__KONOMITV_SAVED_SECRET__';
+
+/**
+ * 設定画面で新しく追加するバックアップ先の初期値を作る (サーバー側の ServerSettingsBackupTarget の既定値と同じ)
+ * @param name バックアップ先の名前
+ * @returns バックアップ先の設定
+ */
+export function createDefaultBackupTarget(name: string): IBackupTarget {
+    return {
+        name: name,
+        enabled: true,
+        type: 'WebDAV',
+        remote_prefix: '',
+        include_existing: false,
+        parallel_uploads: 1,
+        pause_while_recording: true,
+        max_upload_speed_mb: 0,
+        skip_existing: true,
+        webdav_url: '',
+        webdav_username: '',
+        webdav_password: '',
+        cloudflare_access_client_id: '',
+        cloudflare_access_client_secret: '',
+        webdav_extra_headers: {},
+        webdav_chunked_upload: 'None',
+        webdav_chunk_size_mb: 50,
+        folder_path: '',
+        s3_endpoint_url: '',
+        s3_region: '',
+        s3_bucket: '',
+        s3_access_key_id: '',
+        s3_secret_access_key: '',
+        s3_storage_class: '',
+    };
 }
 
 /**

@@ -214,6 +214,14 @@ backup:
 
     # バックアップ先のリスト (空の場合はバックアップを行いません)
     # 各バックアップ先の name は、アップロード状況の記録に使うため重複しないようにしてください。
+    # バックアップ先は、管理者アカウントでログインした状態で、設定画面の [サーバー設定] → [録画ファイルのバックアップ] からも設定できます。
+    # 複数のバックアップ先を設定した場合は、バックアップ先ごとに並行してアップロードします。
+    #
+    # すべての type で使える、アップロードの進め方の設定:
+    #   parallel_uploads: 1           # 同時にアップロードするファイル数 (1〜8)。遠隔地の NAS やクラウドでは 2〜3 にすると速くなることがあります
+    #   pause_while_recording: true   # 録画中は新しいファイルのアップロードを始めない (録画中の番組のドロップを防ぐ)
+    #   max_upload_speed_mb: 0        # アップロード速度の上限 (MB/s, 0 で無制限)。同時にアップロードするすべてのファイルの合計に適用されます
+    #   skip_existing: true           # バックアップ先に同じサイズのファイルが既にある場合は、アップロードせずにバックアップ済みとする
     targets: []
 
     # ---------- 設定例 (使う場合は targets: [] を削除し、以下のコメントを外してください) ----------
@@ -254,8 +262,18 @@ backup:
     #       webdav_chunked_upload: 'ContentRange'
     #       webdav_chunk_size_mb: 256
     #
-    #     # Cloudflare R2
+    #     # マウントした NAS の共有フォルダ・外付けディスク (Windows では \\NAS\共有フォルダ や D:\Backup も指定できます)
+    #     # folder_path のフォルダ自体は作成しません。共有フォルダがマウントされていないときは、ローカルディスクに書き込まずに失敗として扱います。
+    #     # 中断したコピーは、次回は続きから再開します。
+    #     - name: 'nas-folder'
+    #       type: 'Folder'
+    #       folder_path: '/mnt/nas/KonomiTV-Backup'
+    #       include_existing: false
+    #
+    #     # Cloudflare R2 (遠隔地へのアップロードは、同時に 3 ファイルずつ・最大 20MB/s で送る例)
     #     - name: 'r2'
+    #       parallel_uploads: 3
+    #       max_upload_speed_mb: 20
     #       type: 'R2'
     #       s3_endpoint_url: 'https://<アカウント ID>.r2.cloudflarestorage.com'
     #       s3_bucket: 'konomitv'

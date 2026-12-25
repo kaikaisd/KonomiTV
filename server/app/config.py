@@ -436,7 +436,7 @@ class _ServerSettingsEncoding(BaseModel):
 class ServerSettingsBackupTarget(BaseModel):
     """
     録画ファイルのバックアップ・同期先 1 件分の設定。
-    type によって使う項目が異なり、WebDAV では webdav_*、それ以外 (S3 互換ストレージ) では s3_* を使う。
+    type によって使う項目が異なり、WebDAV では webdav_*、Folder では folder_path、それ以外 (S3 互換ストレージ) では s3_* を使う。
     """
     # バックアップ先の名前 (バックアップ状況の記録に使うため、バックアップ先ごとに一意にする)
     name: str
@@ -446,13 +446,30 @@ class ServerSettingsBackupTarget(BaseModel):
     # WebDAV: WebDAV サーバー (Cloudflare Access のサービストークン認証に対応)
     # S3: Amazon S3 / R2: Cloudflare R2 / B2: Backblaze B2 / Glacier: Amazon S3 Glacier (ストレージクラス GLACIER)
     # GCSArchive: Google Cloud Storage の Archive ストレージクラス (HMAC キーで S3 互換 API を利用)
-    type: Literal['WebDAV', 'S3', 'R2', 'B2', 'Glacier', 'GCSArchive']
+    # Folder: サーバーからアクセスできるフォルダ (マウントした NAS の共有フォルダ・外付けディスクなど) にコピーする
+    type: Literal['WebDAV', 'Folder', 'S3', 'R2', 'B2', 'Glacier', 'GCSArchive']
     # バックアップ先での保存先フォルダ (S3 互換ストレージではキーのプレフィックス)
     # 録画フォルダからの相対パスを保ったまま、このフォルダの下に保存する
     remote_prefix: str = ''
     # このバックアップ先を追加する前からあった録画もバックアップするかどうか
     # false の場合、バックアップ先を初めて有効にした時点以降に録画が完了したものだけをバックアップする
     include_existing: bool = False
+
+    # ---------- アップロードの進め方 (すべての type で共通) ----------
+    # このバックアップ先へ同時にアップロードする録画ファイルの数
+    ## 遅延の大きい回線 (遠隔地の NAS・クラウドストレージ) では、複数のファイルを同時に送ると回線を使い切りやすくなる
+    ## 同じ LAN 内の NAS では、1 つのファイルでも回線を使い切れることが多く、同時に送るとかえって HDD のシークが増えて遅くなる
+    parallel_uploads: Annotated[int, Field(ge=1, le=8)] = 1
+    # 録画中は新しいファイルのアップロードを始めずに待つかどうか
+    ## 録画ファイルの保存先と同じディスクから大量に読み出すと、録画中の番組にドロップが発生することがあるため
+    ## アップロード中のファイルはそのまま最後まで送る
+    pause_while_recording: bool = True
+    # このバックアップ先へのアップロード速度の上限 (MB/s, 0 の場合は無制限)
+    ## parallel_uploads が 2 以上の場合も、同時に送るファイル全体での上限になる
+    max_upload_speed_mb: Annotated[float, Field(ge=0, le=10000)] = 0
+    # バックアップ先に同じサイズのファイルが既にある場合は、アップロードせずにバックアップ済みとして扱うかどうか
+    ## バックアップ先を追加し直した場合や、データベースを作り直した場合に、既にあるファイルを送り直さないようにする
+    skip_existing: bool = True
 
     # ---------- WebDAV ----------
     # WebDAV のフォルダの URL (例: https://dav.example.com/recordings/)
@@ -477,6 +494,12 @@ class ServerSettingsBackupTarget(BaseModel):
     webdav_chunked_upload: Literal['None', 'Nextcloud', 'ContentRange'] = 'None'
     # Nextcloud / ContentRange 方式のチャンクサイズ (MB)
     webdav_chunk_size_mb: Annotated[int, Field(ge=5, le=4096)] = 50
+
+    # ---------- Folder ----------
+    # コピー先のフォルダのパス (例: /mnt/nas/recordings, D:\Backup, \\NAS\recordings)
+    ## このフォルダ自体は自動では作成しない (NAS の共有フォルダがマウントされていないときに、ローカルディスクへ書き込んでしまわないようにする)
+    ## remote_prefix を指定した場合は、このフォルダの下のサブフォルダに保存する
+    folder_path: str = ''
 
     # ---------- S3 互換ストレージ ----------
     # エンドポイントの URL (空文字列の場合は type ごとの既定値を使う。R2 / B2 では必須)

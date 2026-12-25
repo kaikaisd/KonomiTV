@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -6,10 +7,13 @@ from unittest import mock
 from urllib.parse import unquote
 
 from aiohttp import web
+from botocore.exceptions import ClientError
 
 from app.backup.BackupProviders import (
     BackupUploadError,
+    BandwidthLimiter,
     BuildRemotePath,
+    FolderBackupProvider,
     S3BackupProvider,
     ValidateBackupTarget,
     WebDAVBackupProvider,
@@ -314,6 +318,125 @@ class WebDAVBackupProviderTest(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
 
+class WebDAVRemoteFileSizeTest(unittest.IsolatedAsyncioTestCase):
+    """WebDAVBackupProvider.getRemoteFileSize() を、実際の HTTP サーバーに対して検証する。"""
+
+    async def test_remote_file_size(self) -> None:
+        """既にあるファイルはサイズを、ないファイルは None を返すことを検証する。"""
+
+        server = FakeWebDAVServer()
+        await server.start()
+        try:
+            server.files['/dav/2026/hoge.m2ts'] = b'x' * 1234
+            provider = WebDAVBackupProvider(webdav_target(webdav_url=f'{server.base_url}/dav/'))
+            self.assertEqual(await provider.getRemoteFileSize('2026/hoge.m2ts'), 1234)
+            self.assertIsNone(await provider.getRemoteFileSize('2026/none.m2ts'))
+        finally:
+            await server.stop()
+
+
+class FolderBackupProviderTest(unittest.IsolatedAsyncioTestCase):
+    """FolderBackupProvider のコピーを、一時フォルダに対して検証する。"""
+
+    async def asyncSetUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.local_path = Path(self.temp_dir.name) / 'recording.m2ts'
+        self.content = bytes(range(256)) * 40000  # 約 10MB
+        self.local_path.write_bytes(self.content)
+        self.destination_root = Path(self.temp_dir.name) / 'nas'
+        self.destination_root.mkdir()
+
+    async def asyncTearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def folder_target(self, **overrides: Any) -> ServerSettingsBackupTarget:
+        """コピー先のフォルダのバックアップ先の設定を作る。"""
+
+        return ServerSettingsBackupTarget.model_validate({
+            'name': 'folder', 'type': 'Folder', 'folder_path': str(self.destination_root), **overrides,
+        })
+
+    async def test_copy_creates_subfolders_and_leaves_no_partial(self) -> None:
+        """サブフォルダを作成してコピーし、一時ファイルが残らないことを検証する。"""
+
+        provider = FolderBackupProvider(self.folder_target())
+        await provider.upload(self.local_path, '2026/12/番組 #1.m2ts', len(self.content))
+        destination = self.destination_root / '2026' / '12' / '番組 #1.m2ts'
+        self.assertEqual(destination.read_bytes(), self.content)
+        self.assertEqual([path.name for path in destination.parent.iterdir()], ['番組 #1.m2ts'])
+        self.assertEqual(await provider.getRemoteFileSize('2026/12/番組 #1.m2ts'), len(self.content))
+        self.assertIsNone(await provider.getRemoteFileSize('2026/12/none.m2ts'))
+
+    async def test_copy_resumes_from_partial(self) -> None:
+        """前回中断した一時ファイルの続きからコピーすることを検証する。"""
+
+        provider = FolderBackupProvider(self.folder_target())
+        # 先頭 3MB だけコピーした状態の一時ファイルを用意し、その続きだけを読み出すことを確かめる
+        import hashlib
+        partial_key = hashlib.sha1(f'hoge.m2ts\n{len(self.content)}'.encode()).hexdigest()[:16]
+        partial_path = self.destination_root / f'.konomitv-upload-{partial_key}.partial'
+        partial_path.write_bytes(self.content[:3 * 1024 * 1024])
+        read_offsets: list[int] = []
+        original_open = open
+
+        def TrackingOpen(file: Any, mode: str = 'r', *args: Any, **kwargs: Any) -> Any:
+            handle = original_open(file, mode, *args, **kwargs)
+            if Path(file) == self.local_path:
+                original_seek = handle.seek
+                def Seek(offset: int, *seek_args: Any) -> int:
+                    read_offsets.append(offset)
+                    return original_seek(offset, *seek_args)
+                handle.seek = Seek
+            return handle
+
+        with mock.patch('builtins.open', TrackingOpen):
+            await provider.upload(self.local_path, 'hoge.m2ts', len(self.content))
+        self.assertEqual(read_offsets, [3 * 1024 * 1024])
+        self.assertEqual((self.destination_root / 'hoge.m2ts').read_bytes(), self.content)
+        self.assertFalse(partial_path.exists())
+
+    async def test_missing_root_is_not_created(self) -> None:
+        """コピー先のフォルダがない (マウントされていない) 場合は、作成せずにエラーにすることを検証する。"""
+
+        missing_root = Path(self.temp_dir.name) / 'not-mounted'
+        provider = FolderBackupProvider(self.folder_target(folder_path=str(missing_root)))
+        with self.assertRaisesRegex(BackupUploadError, 'is the share mounted'):
+            await provider.upload(self.local_path, 'hoge.m2ts', len(self.content))
+        self.assertFalse(missing_root.exists())
+
+    async def test_path_outside_root_is_rejected(self) -> None:
+        """コピー先のフォルダの外を指すパスを拒否することを検証する。"""
+
+        with self.assertRaises(BackupUploadError):
+            await FolderBackupProvider(self.folder_target()).upload(self.local_path, '../escape.m2ts', len(self.content))
+
+
+class BandwidthLimiterTest(unittest.TestCase):
+    """BandwidthLimiter が、送ったデータ量に応じた待ち時間を返すことを検証する。"""
+
+    def test_reserve_paces_transfers(self) -> None:
+        """上限の速度で送り終える時刻まで待たせ、しばらく送っていなくても余裕を貯めすぎないことを検証する。"""
+
+        with mock.patch('app.backup.BackupProviders.time.monotonic', return_value=100.0):
+            limiter = BandwidthLimiter(bytes_per_second=1000)
+            # 最初の 1 秒分は貯めた余裕で送れる
+            self.assertAlmostEqual(limiter.reserve(1000), 0.0)
+            # 続けて 2000 バイト送ると、合計 3 秒分のうち余裕の 1 秒を除いた 2 秒待つ
+            self.assertAlmostEqual(limiter.reserve(2000), 2.0)
+        # 長い時間が経っても、貯められる余裕は 1 秒分まで
+        with mock.patch('app.backup.BackupProviders.time.monotonic', return_value=1000.0):
+            self.assertAlmostEqual(limiter.reserve(3000), 2.0)
+
+    def test_wait_sync_sleeps(self) -> None:
+        """waitSync() が待ち時間だけ実際に待つことを検証する。"""
+
+        limiter = BandwidthLimiter(bytes_per_second=10000)
+        started_at = time.monotonic()
+        limiter.waitSync(10000)
+        limiter.waitSync(1000)
+        self.assertGreaterEqual(time.monotonic() - started_at, 0.09)
+
+
 class S3BackupProviderTest(unittest.IsolatedAsyncioTestCase):
     """S3BackupProvider が、種類ごとに正しいエンドポイント・リージョン・ストレージクラスで boto3 を呼ぶことを検証する。"""
 
@@ -375,6 +498,22 @@ class S3BackupProviderTest(unittest.IsolatedAsyncioTestCase):
         session, _ = await self.upload_with_mock(self.s3_target(type='B2', s3_endpoint_url='https://s3.us-west-004.backblazeb2.com'))
         self.assertEqual(session.return_value.client.call_args.kwargs['region_name'], 'us-west-004')
 
+    async def test_remote_file_size(self) -> None:
+        """head_object のサイズを返し、オブジェクトがない (404) 場合は None を返すことを検証する。"""
+
+        client = mock.MagicMock()
+        session = mock.MagicMock()
+        session.return_value.client.return_value = client
+        provider = S3BackupProvider(self.s3_target(type='S3', s3_region='ap-northeast-1'))
+        with mock.patch('app.backup.BackupProviders.boto3.Session', session):
+            client.head_object.return_value = {'ContentLength': 42}
+            self.assertEqual(await provider.getRemoteFileSize('hoge.m2ts'), 42)
+            client.head_object.side_effect = ClientError({'Error': {'Code': '404', 'Message': 'Not Found'}}, 'HeadObject')
+            self.assertIsNone(await provider.getRemoteFileSize('hoge.m2ts'))
+            client.head_object.side_effect = ClientError({'Error': {'Code': '403', 'Message': 'Forbidden'}}, 'HeadObject')
+            with self.assertRaises(BackupUploadError):
+                await provider.getRemoteFileSize('hoge.m2ts')
+
     async def test_size_mismatch_is_error(self) -> None:
         """アップロード後のオブジェクトのサイズが録画ファイルと異なる場合に例外になることを検証する。"""
 
@@ -394,6 +533,10 @@ class BackupSettingsTest(unittest.TestCase):
         self.assertIn('s3_endpoint_url', ValidateBackupTarget(r2) or '')
         glacier = ServerSettingsBackupTarget.model_validate({'name': 'g', 'type': 'Glacier', 's3_bucket': 'b', 's3_access_key_id': 'k', 's3_secret_access_key': 's'})
         self.assertIn('s3_region', ValidateBackupTarget(glacier) or '')
+        folder = ServerSettingsBackupTarget.model_validate({'name': 'f', 'type': 'Folder'})
+        self.assertIn('folder_path', ValidateBackupTarget(folder) or '')
+        relative_folder = ServerSettingsBackupTarget.model_validate({'name': 'f', 'type': 'Folder', 'folder_path': 'backup'})
+        self.assertIn('absolute', ValidateBackupTarget(relative_folder) or '')
 
     def test_build_remote_path(self) -> None:
         """保存先フォルダと録画フォルダからの相対パスを、余分なスラッシュなしで連結することを検証する。"""

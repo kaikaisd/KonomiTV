@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path, PurePath, PurePosixPath
 from typing import ClassVar
@@ -10,8 +11,10 @@ import anyio
 from app import logging
 from app.backup.BackupProviders import (
     BackupUploadError,
+    BandwidthLimiter,
     BuildRemotePath,
     CreateBackupProvider,
+    CreateBandwidthLimiter,
     ValidateBackupTarget,
 )
 from app.config import Config, ServerSettingsBackupTarget
@@ -19,11 +22,13 @@ from app.constants import JST
 from app.models.RecordedVideo import RecordedVideo
 from app.models.RecordingBackup import RecordingBackup
 from app.models.RecordingBackupTarget import RecordingBackupTarget
+from app.utils.RecordingStatusProvider import GetActiveRecordingFilePaths
 
 
 class RecordingBackupTask:
     """
-    録画が完了した録画ファイルを、config.yaml の backup.targets に設定された各バックアップ先へ順にアップロードするバックグラウンドタスク。
+    録画が完了した録画ファイルを、config.yaml の backup.targets に設定された各バックアップ先へアップロードするバックグラウンドタスク。
+    バックアップ先ごとに並行して進め、1 つのバックアップ先の中では parallel_uploads 個までのファイルを同時にアップロードする。
     アップロード状況は RecordingBackup に記録し、失敗したアップロードは間隔を空けて再試行する。
     """
 
@@ -33,6 +38,9 @@ class RecordingBackupTask:
 
     # 再試行までの待機時間の上限
     MAX_RETRY_INTERVAL: ClassVar[timedelta] = timedelta(hours=24)
+
+    # pause_while_recording が有効なバックアップ先で、録画が終わったかを確認する間隔 (秒)
+    RECORDING_CHECK_INTERVAL_SECONDS: ClassVar[float] = 60.0
 
     # 起動中のインスタンス (サーバー全体で 1 つ)
     ## 管理画面の API から再試行を指示する際に getInstance() で参照する
@@ -161,6 +169,7 @@ class RecordingBackupTask:
         """
 
         async with self._run_lock:
+            targets: list[ServerSettingsBackupTarget] = []
             for target in Config().backup.targets:
                 if target.enabled is False:
                     continue
@@ -169,12 +178,23 @@ class RecordingBackupTask:
                 if validation_error is not None:
                     logging.warning(f'[RecordingBackupTask][{target.name}] Skipped due to invalid settings: {validation_error}')
                     continue
-                await self.__processTarget(target)
+                targets.append(target)
+
+            # バックアップ先ごとに並行してアップロードする
+            ## 1 つずつ順に処理すると、遅い (または障害中の) バックアップ先のアップロードが終わるまで、他のバックアップ先へのアップロードが始まらないため
+            ## 1 つのバックアップ先で予期しないエラーが起きても、他のバックアップ先の処理は止めずに最後まで進める
+            results = await asyncio.gather(*(self.__processTarget(target) for target in targets), return_exceptions=True)
+            for target, result in zip(targets, results, strict=True):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, BaseException):
+                    logging.error(f'[RecordingBackupTask][{target.name}] Unexpected error while processing the target.', exc_info=result)
 
 
     async def __processTarget(self, target: ServerSettingsBackupTarget) -> None:
         """
         1 つのバックアップ先について、まだバックアップしていない録画ファイルを古い順にアップロードする。
+        parallel_uploads 個のワーカーで、未処理のファイルを古い順に 1 つずつ取り出して同時にアップロードする。
 
         Args:
             target (ServerSettingsBackupTarget): バックアップ先の設定
@@ -196,7 +216,9 @@ class RecordingBackupTask:
             for backup in await RecordingBackup.filter(target_name=target.name)
         }
 
+        # アップロードするファイルを古い順に並べる
         now = datetime.now(tz=JST)
+        pending: deque[tuple[RecordedVideo, RecordingBackup | None]] = deque()
         for recorded_video in recorded_videos:
             backup = backups_by_hash.get(recorded_video.file_hash)
             if backup is not None:
@@ -208,7 +230,56 @@ class RecordingBackupTask:
                     continue
                 if backup.next_retry_at is not None and backup.next_retry_at > now:
                     continue
-            await self.__uploadRecordedVideo(target, recorded_video, backup)
+            pending.append((recorded_video, backup))
+        if len(pending) == 0:
+            return
+
+        # 同時に送るすべてのファイルで、アップロード速度の上限を共有する
+        limiter = CreateBandwidthLimiter(target)
+
+        async def Worker() -> None:
+            """ 未処理のファイルを 1 つずつ取り出してアップロードする (parallel_uploads 個を同時に実行する) """
+            while len(pending) > 0:
+                # 録画中は、新しいファイルのアップロードを始めずに録画が終わるまで待つ
+                if target.pause_while_recording is True:
+                    await self.__waitWhileRecording(target)
+                # 待っている間に、他のワーカーが残りのファイルを取り出し終えていることがある
+                if len(pending) == 0:
+                    break
+                recorded_video, backup = pending.popleft()
+                await self.__uploadRecordedVideo(target, recorded_video, backup, limiter)
+
+        # ワーカーの 1 つで予期しないエラーが起きた場合は、TaskGroup が他のワーカーもキャンセルして runOnce() へ伝える
+        worker_count = min(target.parallel_uploads, len(pending))
+        if worker_count > 1:
+            logging.info(f'[RecordingBackupTask][{target.name}] Uploading {len(pending)} file(s) with {worker_count} parallel upload(s).')
+        async with asyncio.TaskGroup() as task_group:
+            for _ in range(worker_count):
+                task_group.create_task(Worker())
+
+
+    async def __waitWhileRecording(self, target: ServerSettingsBackupTarget) -> None:
+        """
+        録画バックエンドで録画中の番組がある間、待機する。
+        録画バックエンドへ問い合わせられなかった場合は、録画中かどうかが分からないため待たずに戻る
+        (バックエンドの障害中にバックアップがいつまでも止まったままにならないようにする)。
+
+        Args:
+            target (ServerSettingsBackupTarget): バックアップ先の設定 (ログ出力に使う)
+        """
+
+        is_waiting = False
+        while True:
+            active_recordings = await GetActiveRecordingFilePaths(Config())
+            if active_recordings.is_reliable is False or len(active_recordings.paths) == 0:
+                if is_waiting is True:
+                    logging.info(f'[RecordingBackupTask][{target.name}] Recording finished. Resuming uploads.')
+                return
+            # 待ち始めたときだけログに残す (録画中は 1 分ごとに確認するため、毎回は出さない)
+            if is_waiting is False:
+                logging.info(f'[RecordingBackupTask][{target.name}] Waiting for {len(active_recordings.paths)} recording(s) to finish before the next upload.')
+                is_waiting = True
+            await asyncio.sleep(self.RECORDING_CHECK_INTERVAL_SECONDS)
 
 
     async def __uploadRecordedVideo(
@@ -216,6 +287,7 @@ class RecordingBackupTask:
         target: ServerSettingsBackupTarget,
         recorded_video: RecordedVideo,
         backup: RecordingBackup | None,
+        limiter: BandwidthLimiter | None = None,
     ) -> None:
         """
         1 つの録画ファイルを 1 つのバックアップ先へアップロードし、結果を RecordingBackup に記録する。
@@ -224,6 +296,7 @@ class RecordingBackupTask:
             target (ServerSettingsBackupTarget): バックアップ先の設定
             recorded_video (RecordedVideo): アップロードする録画ファイル
             backup (RecordingBackup | None): 既存のアップロード状況 (初めてアップロードする場合は None)
+            limiter (BandwidthLimiter | None): バックアップ先のアップロード速度の上限 (None の場合は無制限)
         """
 
         # 録画ファイルが既に削除されている場合はアップロードしない (次回の録画フォルダのスキャンで DB からも削除される)
@@ -252,8 +325,15 @@ class RecordingBackupTask:
             f'({recorded_video.file_size / 1024 / 1024:.1f} MB, attempt {backup.attempt_count}).'
         )
         started_at = datetime.now(tz=JST)
+        is_skipped = False
         try:
-            await CreateBackupProvider(target).upload(local_path, remote_path, recorded_video.file_size)
+            provider = CreateBackupProvider(target, limiter)
+            # バックアップ先に同じサイズのファイルが既にある場合は、送り直さずにバックアップ済みとして扱う
+            ## バックアップ先を追加し直した場合や、データベースを作り直した場合に、数 TB の録画を送り直さないようにする
+            if target.skip_existing is True and await provider.getRemoteFileSize(remote_path) == recorded_video.file_size:
+                is_skipped = True
+            else:
+                await provider.upload(local_path, remote_path, recorded_video.file_size)
         except asyncio.CancelledError:
             # サーバーの終了などで中断された場合は、次回の起動時に start() で再試行の対象に戻す
             raise
@@ -274,6 +354,9 @@ class RecordingBackupTask:
         backup.status = 'Completed'
         backup.uploaded_at = datetime.now(tz=JST)
         await backup.save()
+        if is_skipped is True:
+            logging.info(f'[RecordingBackupTask][{target.name}] {remote_path} already exists with the same size. Marked as backed up without uploading.')
+            return
         logging.info(
             f'[RecordingBackupTask][{target.name}] Uploaded {local_path} in {elapsed_seconds:.0f}s '
             f'({recorded_video.file_size / 1024 / 1024 / elapsed_seconds:.1f} MB/s).'
