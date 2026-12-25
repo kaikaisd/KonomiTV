@@ -2534,6 +2534,24 @@ class PlayerController {
 
 
     /**
+     * DPlayer の DOM 要素を大きさの異なる別のコンテナへ移動した後に呼び出し、コメント (弾幕) の表示をやり直す
+     * ミニプレイヤーへの縮小・視聴画面への復帰で使う
+     * DPlayer はコメントを描画した時点のコンテナの幅・高さから、フォントサイズ・表示する行 (top)・流れる距離を決めるため、
+     * 移動前に流れ始めたコメントは、移動後のコンテナでは大きさも位置もずれたまま表示されてしまう
+     * そのため流れているコメントを消し、以降のコメントを移動後のコンテナの大きさで描画させる
+     */
+    public relayoutAfterContainerChange(): void {
+        if (this.player === null) {
+            return;
+        }
+        // 流れているコメントを消す (ビデオ視聴時は以降のコメントが、ライブ視聴時は次に受信したコメントから表示される)
+        this.player.danmaku?.clear();
+        // DPlayer 自身の ResizeObserver も大きさの変化を拾うが、同じ大きさのまま移動した場合にも確実に反映させる
+        this.player.resize();
+    }
+
+
+    /**
      * DPlayer と PlayerManager を破棄し、再生を終了する
      * 常に init() で作成したものが destroy() ですべてクリーンアップされるように実装すべき
      * PlayerController の再起動を行う場合、基本外部から直接 await destroy() と await init() は呼び出さず、代わりに

@@ -6,9 +6,10 @@
         <Snackbars />
         <!-- ミニプレイヤー: 視聴画面から他ページに遷移しても再生を継続する YouTube 風の小窓プレイヤー -->
         <MiniPlayer />
-        <!-- ミニプレイヤーモード時に DPlayer の DOM 要素を一時的に保持する永続コンテナ -->
+        <!-- ミニプレイヤーモードに移行する際に DPlayer の DOM 要素を一時的に退避させる永続コンテナ -->
         <!-- ページ遷移で Watch コンポーネントが破棄されても、この要素内に DPlayer の DOM を退避させることで再生を維持する -->
-        <div id="mini-player-persistent-container" style="display: none;"></div>
+        <!-- 退避した DOM 要素はミニプレイヤーの表示直後にミニプレイヤーへ移動され、このコンテナ自体は移動しない -->
+        <div id="mini-player-persistent-container"></div>
     </v-app>
 </template>
 <script lang="ts" setup>
@@ -18,6 +19,19 @@ import Snackbars from '@/components/Snackbars.vue';
 
 </script>
 <style lang="scss">
+
+// ミニプレイヤーモードに移行する際に DPlayer の DOM 要素を一時的に退避させる永続コンテナ
+// display: none のコンテナに <video> を移動するとデコーダが止まり映像が黒くなるため、画面外にミニプレイヤーと同じ大きさで配置する
+// (1px などの極端に小さい大きさにすると、退避中に DPlayer がその大きさでコメントの配置を計算してしまう)
+#mini-player-persistent-container {
+    position: fixed;
+    top: 0;
+    left: -10000px;
+    width: 400px;
+    height: 225px;
+    overflow: hidden;
+    pointer-events: none;
+}
 
 // ***** ブラウザのデフォルトスタイルの上書き *****
 

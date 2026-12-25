@@ -103,6 +103,24 @@ export function setActivePlayerController(controller: PlayerController | null): 
     active_player_controller = controller;
 }
 
+/**
+ * ミニプレイヤーモードへの移行中に DPlayer の DOM 要素を退避させる、App.vue の永続コンテナを取得する
+ * このコンテナ自体は移動しない (ミニプレイヤーの DOM の中に移動すると、ミニプレイヤーが閉じられたときに一緒に破棄されてしまうため)
+ */
+export function getMiniPlayerPersistentContainer(): HTMLDivElement | null {
+    return document.querySelector<HTMLDivElement>('#mini-player-persistent-container');
+}
+
+/**
+ * ミニプレイヤーモード中の DPlayer の DOM 要素を取得する
+ * ミニプレイヤーの映像エリアに表示されている場合と、ミニプレイヤーが表示されるまで永続コンテナに退避している場合がある
+ */
+export function findMiniPlayerDPlayerElement(): HTMLDivElement | null {
+    return document.querySelector<HTMLDivElement>(
+        '.mini-player__video-container > .watch-player__dplayer, #mini-player-persistent-container > .watch-player__dplayer',
+    );
+}
+
 
 /**
  * プレイヤー側の再生系ロジックと UI 側で共有される状態を管理するストア
@@ -320,7 +338,8 @@ const usePlayerStore = defineStore('player', {
 
         /**
          * ミニプレイヤーモードに移行する
-         * DPlayer の DOM 要素を App.vue の永続コンテナに移動し、視聴画面から離れても再生を継続する
+         * DPlayer の DOM 要素を App.vue の永続コンテナに退避し、視聴画面から離れても再生を継続する
+         * 退避した DOM 要素は、ミニプレイヤー (MiniPlayer.vue) が表示された直後にミニプレイヤーの映像エリアへ移動される
          * @param state ミニプレイヤーの状態情報 (再生モード・ルートパス・タイトルなど)
          */
         minimizePlayer(state: IMiniPlayerState): void {
@@ -332,19 +351,13 @@ const usePlayerStore = defineStore('player', {
                 bml_browser_container.style.display = 'none';
             }
 
-            // DPlayer の DOM 要素をミニプレイヤーコンテナに移動する
-            // display: none にすると <video> のデコーダが停止し映像が黒くなるため、
-            // 代わりに画面外に配置して非表示にしつつデコードを継続させる
-            const dplayer_element = document.querySelector<HTMLDivElement>('.watch-player__dplayer');
-            const mini_player_container = document.getElementById('mini-player-persistent-container');
-            if (dplayer_element && mini_player_container) {
-                mini_player_container.style.display = 'block';
-                mini_player_container.style.position = 'fixed';
-                mini_player_container.style.top = '-9999px';
-                mini_player_container.style.width = '1px';
-                mini_player_container.style.height = '1px';
-                mini_player_container.style.overflow = 'hidden';
-                mini_player_container.appendChild(dplayer_element);
+            // DPlayer の DOM 要素を永続コンテナに退避する
+            // 永続コンテナは App.vue で画面外にミニプレイヤーと同じ大きさで配置されており、display: none にはしない
+            // (display: none のコンテナに <video> を移動するとデコーダが止まり、映像が黒くなるため)
+            const dplayer_element = document.querySelector<HTMLDivElement>('.watch-player > .watch-player__dplayer');
+            const persistent_container = getMiniPlayerPersistentContainer();
+            if (dplayer_element && persistent_container) {
+                persistent_container.appendChild(dplayer_element);
             }
 
             // ミニプレイヤーの状態を設定
@@ -356,28 +369,24 @@ const usePlayerStore = defineStore('player', {
 
         /**
          * ミニプレイヤーモードを終了してフルスクリーンの視聴画面に戻る
-         * DPlayer の DOM 要素を Watch コンポーネントのプレイヤーコンテナに移動する
+         * DPlayer の DOM 要素を、ミニプレイヤー (または永続コンテナ) から Watch コンポーネントのプレイヤーコンテナに移動する
+         * TV/Watch.vue・Videos/Watch.vue の mounted() から呼ばれる
          */
         restoreFromMiniPlayer(): void {
             // DPlayer の DOM 要素を視聴画面のプレイヤーコンテナに戻す
-            const mini_player_container = document.getElementById('mini-player-persistent-container');
+            // is_mini_player を false にするとミニプレイヤーの DOM ごと破棄されるため、必ずその前に移動しておく
+            const dplayer_element = findMiniPlayerDPlayerElement();
             const watch_player_container = document.querySelector<HTMLDivElement>('.watch-player');
-            if (mini_player_container && watch_player_container) {
-                const dplayer_element = mini_player_container.querySelector<HTMLDivElement>('.watch-player__dplayer');
-                if (dplayer_element) {
-                    // Player.vue の空の .watch-player__dplayer を置き換える
-                    const placeholder = watch_player_container.querySelector<HTMLDivElement>('.watch-player__dplayer');
-                    if (placeholder) {
-                        watch_player_container.replaceChild(dplayer_element, placeholder);
-                    }
+            if (dplayer_element && watch_player_container) {
+                // Player.vue の空の .watch-player__dplayer を置き換える
+                const placeholder = watch_player_container.querySelector<HTMLDivElement>(':scope > .watch-player__dplayer');
+                if (placeholder) {
+                    watch_player_container.replaceChild(dplayer_element, placeholder);
+                } else {
+                    watch_player_container.appendChild(dplayer_element);
                 }
-                // minimizePlayer() で設定した画面外配置のスタイルをリセットする
-                mini_player_container.style.display = 'none';
-                mini_player_container.style.position = '';
-                mini_player_container.style.top = '';
-                mini_player_container.style.width = '';
-                mini_player_container.style.height = '';
-                mini_player_container.style.overflow = '';
+                // ミニプレイヤーの大きさで流れていたコメントを消し、視聴画面の大きさで描画し直させる
+                getActivePlayerController()?.relayoutAfterContainerChange();
             }
 
             // BML ブラウザのコンテナを再表示する (minimizePlayer() で非表示にしたものを元に戻す)
@@ -401,19 +410,18 @@ const usePlayerStore = defineStore('player', {
             const controller = getActivePlayerController();
             if (controller) {
                 await controller.destroy();
-                setActivePlayerController(null);
+                // 別のチャンネル・録画の視聴画面から呼ばれた場合、破棄を待っている間に新しい PlayerController が登録されていることがある
+                // その場合は新しい PlayerController への参照を消さないよう、破棄したものが登録されたままのときだけ解除する
+                if (getActivePlayerController() === controller) {
+                    setActivePlayerController(null);
+                }
             }
 
-            // ミニプレイヤーコンテナ内の DPlayer DOM を削除し、スタイルをリセットする
-            const mini_player_container = document.getElementById('mini-player-persistent-container');
-            if (mini_player_container) {
-                mini_player_container.innerHTML = '';
-                mini_player_container.style.display = 'none';
-                mini_player_container.style.position = '';
-                mini_player_container.style.top = '';
-                mini_player_container.style.width = '';
-                mini_player_container.style.height = '';
-                mini_player_container.style.overflow = '';
+            // ミニプレイヤー (または永続コンテナ) に残っている DPlayer の DOM 要素を削除する
+            findMiniPlayerDPlayerElement()?.remove();
+            const persistent_container = getMiniPlayerPersistentContainer();
+            if (persistent_container) {
+                persistent_container.replaceChildren();
             }
 
             // 状態をリセット

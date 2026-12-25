@@ -5,7 +5,7 @@
             :class="{'mini-player--dragging': is_dragging}">
             <!-- プレイヤー映像エリア: クリックで視聴画面に戻る -->
             <div class="mini-player__video" @click="maximize">
-                <!-- DPlayer の映像は #mini-player-persistent-container から CSS で表示される -->
+                <!-- DPlayer の DOM 要素は、ミニプレイヤーの表示直後に #mini-player-persistent-container からここへ移動される -->
                 <div class="mini-player__video-container" ref="videoContainer"></div>
                 <!-- ホバー時のオーバーレイ -->
                 <div class="mini-player__video-overlay">
@@ -40,7 +40,7 @@
 import { ref, watch, nextTick, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 
-import usePlayerStore, { getActivePlayerController } from '@/stores/PlayerStore';
+import usePlayerStore, { findMiniPlayerDPlayerElement, getActivePlayerController, getMiniPlayerPersistentContainer } from '@/stores/PlayerStore';
 import Utils from '@/utils';
 
 // ストアとルーターの初期化
@@ -54,41 +54,30 @@ const videoContainer = ref<HTMLDivElement | null>(null);
 const is_dragging = ref(false);
 
 /**
- * ミニプレイヤーがアクティブになったとき、永続コンテナ内の DPlayer 映像をミニプレイヤーの映像エリアに表示する
- * DPlayer の DOM 要素自体は #mini-player-persistent-container に保持されているため、
- * ここではそのコンテナをミニプレイヤーの映像エリア内に移動して表示させる
+ * ミニプレイヤーがアクティブになったとき、永続コンテナに退避している DPlayer の DOM 要素をミニプレイヤーの映像エリアへ移動する
+ * 永続コンテナ自体は移動しない (ミニプレイヤーの DOM の中に移動すると、ミニプレイヤーが閉じられたときに一緒に破棄され、
+ * 次にミニプレイヤーにしたときに DPlayer を退避できず、ミニプレイヤーが黒い画面のままになってしまうため)
  */
 watch(() => playerStore.is_mini_player, async (is_active) => {
-    if (is_active) {
-        await nextTick();
-        const persistent_container = document.getElementById('mini-player-persistent-container');
-        if (persistent_container && videoContainer.value) {
-            videoContainer.value.appendChild(persistent_container);
-            // minimizePlayer() で設定した画面外配置のスタイルをリセットし、
-            // ミニプレイヤーの映像エリア内に正しく表示させる
-            persistent_container.style.display = 'block';
-            persistent_container.style.position = '';
-            persistent_container.style.top = '';
-            persistent_container.style.width = '';
-            persistent_container.style.height = '';
-            persistent_container.style.overflow = '';
-        }
+    if (is_active === false) return;
+    await nextTick();
+    const persistent_container = getMiniPlayerPersistentContainer();
+    const dplayer_element = persistent_container?.querySelector<HTMLDivElement>(':scope > .watch-player__dplayer');
+    if (dplayer_element && videoContainer.value) {
+        videoContainer.value.appendChild(dplayer_element);
+        // 視聴画面の大きさで流れていたコメントを消し、ミニプレイヤーの大きさで描画し直させる
+        getActivePlayerController()?.relayoutAfterContainerChange();
     }
 });
 
 /**
  * ミニプレイヤーを最大化して元の視聴画面に戻る
+ * DPlayer の DOM 要素は、視聴画面が表示された時点で restoreFromMiniPlayer() がミニプレイヤーから視聴画面へ移動する
+ * それまではミニプレイヤーに表示したままにして、視聴画面の読み込み中に映像が途切れないようにする
  */
 const maximize = () => {
     const state = playerStore.mini_player_state;
     if (!state) return;
-
-    // 永続コンテナを一旦ミニプレイヤーから外して body 直下に戻す (Watch コンポーネントが復帰時にここから取得する)
-    const persistent_container = document.getElementById('mini-player-persistent-container');
-    if (persistent_container) {
-        persistent_container.style.display = 'none';
-        document.body.appendChild(persistent_container);
-    }
 
     // 元の視聴画面ルートに遷移
     router.push({ path: state.route_path });
@@ -102,7 +91,7 @@ const togglePlayPause = () => {
     if (!controller) return;
 
     // DPlayer の video 要素を取得して再生/一時停止を切り替え
-    const video = document.querySelector<HTMLVideoElement>('.watch-player__dplayer video');
+    const video = findMiniPlayerDPlayerElement()?.querySelector<HTMLVideoElement>('video');
     if (video) {
         if (video.paused) {
             video.play();
@@ -118,13 +107,7 @@ const togglePlayPause = () => {
  * ミニプレイヤーを閉じて再生を完全に停止する
  */
 const close = async () => {
-    // 永続コンテナを body 直下に戻す
-    const persistent_container = document.getElementById('mini-player-persistent-container');
-    if (persistent_container) {
-        persistent_container.style.display = 'none';
-        document.body.appendChild(persistent_container);
-    }
-
+    // closeMiniPlayer() が PlayerController を破棄し、DPlayer の DOM 要素も削除する
     await playerStore.closeMiniPlayer();
 };
 
@@ -176,37 +159,31 @@ onUnmounted(() => {
             width: 100%;
             height: 100%;
 
-            // #mini-player-persistent-container 内の DPlayer をミニプレイヤーサイズにフィットさせる
-            :deep(#mini-player-persistent-container) {
-                width: 100%;
-                height: 100%;
+            // ミニプレイヤーに移動した DPlayer をミニプレイヤーサイズにフィットさせる
+            :deep(.watch-player__dplayer) {
+                width: 100% !important;
+                height: 100% !important;
 
-                .watch-player__dplayer {
-                    width: 100% !important;
-                    height: 100% !important;
-
-                    .dplayer-video-wrap {
-                        width: 100%;
-                        height: 100%;
-                    }
-
-                    // ミニプレイヤーモードでは DPlayer のコントロール UI を非表示にする
-                    .dplayer-controller,
-                    .dplayer-controller-mask,
-                    .dplayer-notice,
-                    .dplayer-info-panel,
-                    .dplayer-comment-box,
-                    .dplayer-comment-setting-box,
-                    .dplayer-setting-box,
-                    .dplayer-mobile-icon-wrap {
-                        display: none !important;
-                    }
-
-                    // コメント (弾幕) はミニプレイヤーでも表示する
-                    .dplayer-danmaku {
-                        font-size: 60% !important;
-                    }
+                .dplayer-video-wrap {
+                    width: 100%;
+                    height: 100%;
                 }
+
+                // ミニプレイヤーモードでは DPlayer のコントロール UI を非表示にする
+                .dplayer-controller,
+                .dplayer-controller-mask,
+                .dplayer-notice,
+                .dplayer-info-panel,
+                .dplayer-comment-box,
+                .dplayer-comment-setting-box,
+                .dplayer-setting-box,
+                .dplayer-mobile-icon-wrap {
+                    display: none !important;
+                }
+
+                // コメント (弾幕) はミニプレイヤーでも表示する
+                // DPlayer がコンテナの幅からフォントサイズを計算して CSS 変数で指定するため、ここで font-size は上書きしない
+                // (上書きすると、DPlayer が計算した文字の幅・行の高さと実際の表示がずれ、コメントの位置がおかしくなる)
             }
         }
 
