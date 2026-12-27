@@ -3,7 +3,7 @@
 import DPlayer from 'dplayer';
 import { watch } from 'vue';
 
-import router from '@/router';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import PlayerManager from '@/services/player/PlayerManager';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -81,7 +81,7 @@ class KeyboardShortcutManager implements PlayerManager {
         this.abort_controller = new AbortController();
 
         // 視聴画面のルート要素を取得
-        const route_container_element = document.querySelector<HTMLDivElement>('.route-container')!;
+        const route_container_element = document.querySelector<HTMLDivElement>('.watch-shell')!;
 
         // キャプチャボタンの HTML 要素を取得
         // KeyboardShortcutManager より先に CaptureManager が初期化されていることが前提
@@ -127,7 +127,7 @@ class KeyboardShortcutManager implements PlayerManager {
                 const switch_channel = settings_store.settings.tv_channel_up_down_buttons_reverse
                     ? channels_store.channel.next
                     : channels_store.channel.previous;
-                router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                playbackSession.switchLiveChannel(switch_channel.display_channel_id);
             }},
 
             // ↓: ライブ視聴: チャンネル切り替え設定に応じて次/前のチャンネルに切り替える
@@ -136,7 +136,7 @@ class KeyboardShortcutManager implements PlayerManager {
                 const switch_channel = settings_store.settings.tv_channel_up_down_buttons_reverse
                     ? channels_store.channel.previous
                     : channels_store.channel.next;
-                router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                playbackSession.switchLiveChannel(switch_channel.display_channel_id);
             }},
 
             // /(？): キーボードショートカットの一覧を表示する
@@ -429,6 +429,13 @@ class KeyboardShortcutManager implements PlayerManager {
         const last_key_pressed_at = new Map<string, number>();
         this.document.addEventListener('keydown', (event: KeyboardEvent) => {
 
+            // ミニプレイヤーの表示中は他のページを操作しているため、メインウインドウでは視聴画面のショートカットを無効にする
+            // 有効なままだと、ページをスクロールするつもりで押したスペースキーや矢印キーで再生が止まったりチャンネルが切り替わったりする
+            // Document Picture-in-Picture ウインドウではプレイヤーだけを操作するため、引き続き有効にする
+            if (this.document === window.document && player_store.is_expanded === false) {
+                return;
+            }
+
             // 日本語 IME による入力中は無視
             // event.keyCode === 229 は日本語 IME 変換確定時に発火するらしい (謎のテクニック)
             if (event.isComposing === true || event.keyCode === 229) {
@@ -501,10 +508,10 @@ class KeyboardShortcutManager implements PlayerManager {
                     // 切り替え先のチャンネルを取得する
                     const switch_channel = channels_store.getChannelByRemoconID(switch_channel_type, switch_remocon_id);
 
-                    // チャンネルが取得できていれば、ルーティングをそのチャンネルに置き換える
+                    // チャンネルが取得できていれば、そのチャンネルに切り替える
                     // 押されたキーに対応するリモコン ID のチャンネルがない場合や、現在と同じチャンネル ID の場合は何も起こらない
                     if (switch_channel !== null && switch_channel.display_channel_id !== channels_store.display_channel_id) {
-                        router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                        playbackSession.switchLiveChannel(switch_channel.display_channel_id);
 
                         // 既定のキーボードショートカットイベントをキャンセルして終了
                         event.preventDefault();

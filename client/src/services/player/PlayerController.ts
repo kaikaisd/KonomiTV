@@ -106,6 +106,10 @@ class PlayerController {
     // 保持しておかないと disconnect() で ResizeObserver を止められない
     private player_container_resize_observer: ResizeObserver | null = null;
 
+    // setupPlayerContainerResizeHandler() で登録した、プレイヤー全体の大きさに合わせてコメント描画領域を調整する処理
+    // relayoutAfterContainerResize() で ResizeObserver の発火を待たずに実行するために保持する
+    private player_container_resize_handler: (() => void) | null = null;
+
     // setControlDisplayTimer() で利用するタイマー ID
     // 保持しておかないと clearTimeout() でタイマーを止められない
     private player_control_ui_hide_timer_id: number = 0;
@@ -2455,7 +2459,7 @@ class PlayerController {
         // プレイヤー全体のコンテナ要素がリサイズされた際に発火するイベント
         const resize_handler = () => {
 
-            // ミニプレイヤーへの DOM 移動中にコンテナサイズが 0 になることがあるため、0 の場合はスキップする
+            // ミニプレイヤーの表示中に Document Picture-in-Picture を開始した場合など、非表示の間はサイズが 0 になるためスキップする
             if (player_container_element.clientWidth === 0 || player_container_element.clientHeight === 0) return;
 
             // コメント描画領域の要素
@@ -2474,8 +2478,9 @@ class PlayerController {
 
             // コメント描画領域の高さがしきい値より小さい場合、コメント描画領域のアスペクト比を狭める
             // しきい値はデバイスの画面サイズや向きによって異なる
-            // スマホ縦画面ではコメント描画領域を狭める必要がある上部のヘッダーがないため、しきい値を 0 にする
-            const threshold = Utils.isSmartphoneVertical() ? 0 : Utils.isSmartphoneHorizontal() ? 50 : 66;
+            // スマホ縦画面とミニプレイヤーではコメント描画領域を狭める必要がある上部のヘッダーがないため、しきい値を 0 にする
+            const is_mini_player = usePlayerStore().is_mini_player;
+            const threshold = is_mini_player === true || Utils.isSmartphoneVertical() ? 0 : Utils.isSmartphoneHorizontal() ? 50 : 66;
             if (letter_box_height < threshold) {
 
                 // コメント描画領域に必要な上下マージン
@@ -2522,6 +2527,7 @@ class PlayerController {
         };
 
         // 初回実行
+        this.player_container_resize_handler = resize_handler;
         resize_handler();
 
         // 要素の監視を開始
@@ -2630,19 +2636,36 @@ class PlayerController {
 
 
     /**
-     * DPlayer の DOM 要素を大きさの異なる別のコンテナへ移動した後に呼び出し、コメント (弾幕) の表示をやり直す
-     * ミニプレイヤーへの縮小・視聴画面への復帰で使う
-     * DPlayer はコメントを描画した時点のコンテナの幅・高さから、フォントサイズ・表示する行 (top)・流れる距離を決めるため、
-     * 移動前に流れ始めたコメントは、移動後のコンテナでは大きさも位置もずれたまま表示されてしまう
-     * そのため流れているコメントを消し、以降のコメントを移動後のコンテナの大きさで描画させる
+     * 再生/一時停止を切り替える (ミニプレイヤーの操作ボタンから使う)
      */
-    public relayoutAfterContainerChange(): void {
+    public togglePlayPause(): void {
+        this.player?.toggle();
+    }
+
+
+    /**
+     * DPlayer の設定パネルを閉じる (ミニプレイヤーに縮小するときに使う)
+     */
+    public hideSettingPanel(): void {
+        this.player?.setting.hide();
+    }
+
+
+    /**
+     * 通常の視聴画面とミニプレイヤーを切り替えてプレイヤーの大きさが大きく変わった後に呼び出し、コメント (弾幕) の表示をやり直す
+     * DPlayer はコメントを描画した時点のコンテナの幅・高さから、フォントサイズ・表示する行 (top)・流れる距離を決めるため、
+     * 切り替え前に流れ始めたコメントは、切り替え後のコンテナでは大きさも位置もずれたまま表示されてしまう
+     * そのため流れているコメントを消し、以降のコメントを切り替え後のコンテナの大きさで描画させる
+     */
+    public relayoutAfterContainerResize(): void {
         if (this.player === null) {
             return;
         }
+        // ヘッダーと重ならないように狭めていたコメント描画領域を、切り替え後の大きさに合わせ直す
+        this.player_container_resize_handler?.();
         // 流れているコメントを消す (ビデオ視聴時は以降のコメントが、ライブ視聴時は次に受信したコメントから表示される)
         this.player.danmaku?.clear();
-        // DPlayer 自身の ResizeObserver も大きさの変化を拾うが、同じ大きさのまま移動した場合にも確実に反映させる
+        // コメントのフォントサイズなどを切り替え後の大きさで計算し直す
         this.player.resize();
     }
 
@@ -2750,6 +2773,7 @@ class PlayerController {
         if (this.player_container_resize_observer !== null) {
             this.player_container_resize_observer.disconnect();
             this.player_container_resize_observer = null;
+            this.player_container_resize_handler = null;
         }
 
         // L字画面のクロップ設定で使うウォッチャーを破棄

@@ -3,7 +3,6 @@ import mitt from 'mitt';
 import { defineStore } from 'pinia';
 
 import type { IOfflineVideo } from '@/services/OfflineVideos';
-import type PlayerController from '@/services/player/PlayerController';
 
 import { ITweetCapture } from '@/components/Watch/Panel/Twitter.vue';
 import { ICommentData } from '@/services/player/managers/LiveCommentManager';
@@ -63,63 +62,24 @@ export type PlayerEvents = {
 
 
 /**
- * ミニプレイヤーの状態を表す型
- * ミニプレイヤーがアクティブなとき、元の視聴画面の情報を保持する
+ * 再生セッションで再生する対象
+ * 視聴画面の URL とは別に保持することで、ミニプレイヤーの表示中に他のページへ移動しても同じ再生セッションを維持できる
  */
-export interface IMiniPlayerState {
-    // ミニプレイヤーの再生モード (Live: ライブ視聴, Video: ビデオ視聴)
-    playback_mode: 'Live' | 'Video';
-    // 最大化時に戻る元のルートパス (例: '/tv/watch/gr011', '/videos/watch/42')
-    route_path: string;
-    // ミニプレイヤーに表示する番組タイトル
-    title: string;
-    // ライブ視聴時のチャンネル ID (例: 'gr011')
-    channel_id: string | null;
-    // ビデオ視聴時の録画番組 ID
-    video_id: number | null;
-}
-
+export type PlaybackTarget = {
+    playback_mode: 'Live';
+    display_channel_id: string;  // チャンネル ID (例: 'gr011')
+} | {
+    playback_mode: 'Video';
+    video_id: number;  // 録画番組 ID
+    is_offline: boolean;  // オフライン保存ページから開いたかどうか
+};
 
 /**
- * PlayerController への参照をグローバルに保持するための変数
- * ミニプレイヤーモードでは Watch ページから離れても PlayerController を破棄せずに保持し続ける必要がある
- * Pinia ストアの state に入れるとリアクティブ化されて重くなるため、モジュールスコープのグローバル変数として保持する
+ * 視聴画面の表示形態
+ * Expanded: 通常の視聴画面として画面全体に表示する
+ * Mini: ミニプレイヤーとして画面右下に縮小して表示する
  */
-let active_player_controller: PlayerController | null = null;
-
-/**
- * 現在アクティブな PlayerController を取得する
- * ミニプレイヤーモードで Watch ページを離れた後も PlayerController を参照するために使用する
- */
-export function getActivePlayerController(): PlayerController | null {
-    return active_player_controller;
-}
-
-/**
- * 現在アクティブな PlayerController を設定する
- * TV/Watch.vue や Videos/Watch.vue から呼び出され、PlayerController のライフサイクルを管理する
- */
-export function setActivePlayerController(controller: PlayerController | null): void {
-    active_player_controller = controller;
-}
-
-/**
- * ミニプレイヤーモードへの移行中に DPlayer の DOM 要素を退避させる、App.vue の永続コンテナを取得する
- * このコンテナ自体は移動しない (ミニプレイヤーの DOM の中に移動すると、ミニプレイヤーが閉じられたときに一緒に破棄されてしまうため)
- */
-export function getMiniPlayerPersistentContainer(): HTMLDivElement | null {
-    return document.querySelector<HTMLDivElement>('#mini-player-persistent-container');
-}
-
-/**
- * ミニプレイヤーモード中の DPlayer の DOM 要素を取得する
- * ミニプレイヤーの映像エリアに表示されている場合と、ミニプレイヤーが表示されるまで永続コンテナに退避している場合がある
- */
-export function findMiniPlayerDPlayerElement(): HTMLDivElement | null {
-    return document.querySelector<HTMLDivElement>(
-        '.mini-player__video-container > .watch-player__dplayer, #mini-player-persistent-container > .watch-player__dplayer',
-    );
-}
+export type PlayerPresentation = 'Expanded' | 'Mini';
 
 
 /**
@@ -129,9 +89,23 @@ export function findMiniPlayerDPlayerElement(): HTMLDivElement | null {
 const usePlayerStore = defineStore('player', {
     state: () => ({
 
-        // 現在視聴画面を表示しているか
-        // 既定で表示していない
+        // 現在番組を視聴しているか (通常の視聴画面・ミニプレイヤーのどちらで表示している場合も true になる)
+        // 既定で視聴していない
         is_watching: false,
+
+        // 現在の再生セッションで再生している対象 (視聴していないときは null)
+        playback_target: null as PlaybackTarget | null,
+
+        // 視聴画面の表示形態 (is_watching が true のときだけ意味を持つ)
+        presentation: 'Expanded' as PlayerPresentation,
+
+        // ミニプレイヤーに縮小するためのページ遷移中かどうか
+        // 遷移が完了するまでは通常の視聴画面のまま表示し、遷移先のページと同時にミニプレイヤーへ切り替える
+        is_minimizing: false,
+
+        // 視聴画面を開く直前に表示していたページのパス (ミニプレイヤーに縮小した際の戻り先)
+        // 視聴画面の URL を直接開いた場合は null
+        last_browse_path: null as string | null,
 
         // PlayerController が初期化されているか
         is_player_initialized: false,
@@ -259,24 +233,30 @@ const usePlayerStore = defineStore('player', {
         // Twitter パネルコンポーネントで利用する、現在モーダルで拡大表示中のキャプチャ
         // UI 上と KeyboardShortcutManager の両方から操作する必要があるため PlayerStore に持たせている
         twitter_zoom_capture: null as ITweetCapture | null,
-
-        // ミニプレイヤーが表示中かどうか
-        // YouTube のように、視聴画面から他のページに遷移しても小さなプレイヤーを画面右下に表示し続ける機能
-        is_mini_player: false,
-
-        // ミニプレイヤーの状態情報
-        // ミニプレイヤーがアクティブなときの再生モード・ルート・タイトルなどの情報を保持する
-        mini_player_state: null as IMiniPlayerState | null,
     }),
+    getters: {
+
+        /** 通常の視聴画面として画面全体に表示しているか */
+        is_expanded(): boolean {
+            return this.is_watching === true && this.presentation === 'Expanded';
+        },
+
+        /** ミニプレイヤーとして表示しているか */
+        is_mini_player(): boolean {
+            return this.is_watching === true && this.presentation === 'Mini';
+        },
+    },
     actions: {
 
         /**
          * 視聴画面を開き、再生処理を開始する際に必ず呼び出さなければならない
          * 呼び出すと自動的に状態がリセットされ、is_watching が true になる
+         * @param target 再生する対象
          */
-        startWatching(): void {
+        startWatching(target: PlaybackTarget): void {
             this.reset();
             this.is_watching = true;
+            this.playback_target = target;
         },
 
         /**
@@ -294,6 +274,9 @@ const usePlayerStore = defineStore('player', {
          */
         reset(): void {
             this.is_watching = false;
+            this.playback_target = null;
+            this.presentation = 'Expanded';
+            this.is_minimizing = false;
             this.is_player_initialized = false;
             this.recorded_program = IRecordedProgramDefault;
             this.is_virtual_keyboard_display = false;
@@ -333,104 +316,7 @@ const usePlayerStore = defineStore('player', {
             this.twitter_captures = [];
             this.twitter_zoom_capture_modal = false;
             this.twitter_zoom_capture = null;
-            // ミニプレイヤー関連の状態はリセットしない (ページ遷移をまたいで維持するため)
-        },
-
-        /**
-         * ミニプレイヤーモードに移行する
-         * DPlayer の DOM 要素を App.vue の永続コンテナに退避し、視聴画面から離れても再生を継続する
-         * 退避した DOM 要素は、ミニプレイヤー (MiniPlayer.vue) が表示された直後にミニプレイヤーの映像エリアへ移動される
-         * @param state ミニプレイヤーの状態情報 (再生モード・ルートパス・タイトルなど)
-         */
-        minimizePlayer(state: IMiniPlayerState): void {
-            // BML ブラウザ (データ放送) のコンテナを非表示にしてから DOM を移動する
-            // BML ブラウザ内部の ResizeObserver が DOM 移動中に 0 サイズの canvas に対して
-            // drawImage() を実行してしまう問題 (InvalidStateError) を回避するため
-            const bml_browser_container = document.querySelector<HTMLDivElement>('.dplayer-bml-browser');
-            if (bml_browser_container) {
-                bml_browser_container.style.display = 'none';
-            }
-
-            // DPlayer の DOM 要素を永続コンテナに退避する
-            // 永続コンテナは App.vue で画面外にミニプレイヤーと同じ大きさで配置されており、display: none にはしない
-            // (display: none のコンテナに <video> を移動するとデコーダが止まり、映像が黒くなるため)
-            const dplayer_element = document.querySelector<HTMLDivElement>('.watch-player > .watch-player__dplayer');
-            const persistent_container = getMiniPlayerPersistentContainer();
-            if (dplayer_element && persistent_container) {
-                persistent_container.appendChild(dplayer_element);
-            }
-
-            // ミニプレイヤーの状態を設定
-            this.is_mini_player = true;
-            this.mini_player_state = state;
-
-            console.log(`[PlayerStore] Mini player activated. (mode: ${state.playback_mode}, route: ${state.route_path})`);
-        },
-
-        /**
-         * ミニプレイヤーモードを終了してフルスクリーンの視聴画面に戻る
-         * DPlayer の DOM 要素を、ミニプレイヤー (または永続コンテナ) から Watch コンポーネントのプレイヤーコンテナに移動する
-         * TV/Watch.vue・Videos/Watch.vue の mounted() から呼ばれる
-         */
-        restoreFromMiniPlayer(): void {
-            // DPlayer の DOM 要素を視聴画面のプレイヤーコンテナに戻す
-            // is_mini_player を false にするとミニプレイヤーの DOM ごと破棄されるため、必ずその前に移動しておく
-            const dplayer_element = findMiniPlayerDPlayerElement();
-            const watch_player_container = document.querySelector<HTMLDivElement>('.watch-player');
-            if (dplayer_element && watch_player_container) {
-                // Player.vue の空の .watch-player__dplayer を置き換える
-                const placeholder = watch_player_container.querySelector<HTMLDivElement>(':scope > .watch-player__dplayer');
-                if (placeholder) {
-                    watch_player_container.replaceChild(dplayer_element, placeholder);
-                } else {
-                    watch_player_container.appendChild(dplayer_element);
-                }
-                // ミニプレイヤーの大きさで流れていたコメントを消し、視聴画面の大きさで描画し直させる
-                getActivePlayerController()?.relayoutAfterContainerChange();
-            }
-
-            // BML ブラウザのコンテナを再表示する (minimizePlayer() で非表示にしたものを元に戻す)
-            const bml_browser_container = document.querySelector<HTMLDivElement>('.dplayer-bml-browser');
-            if (bml_browser_container) {
-                bml_browser_container.style.display = '';
-            }
-
-            // ミニプレイヤーの状態をリセット
-            this.is_mini_player = false;
-            this.mini_player_state = null;
-
-            console.log('[PlayerStore] Mini player deactivated, restored to full player.');
-        },
-
-        /**
-         * ミニプレイヤーを完全に閉じて再生を停止する
-         * PlayerController を破棄し、すべてのミニプレイヤー関連状態をリセットする
-         */
-        async closeMiniPlayer(): Promise<void> {
-            const controller = getActivePlayerController();
-            if (controller) {
-                await controller.destroy();
-                // 別のチャンネル・録画の視聴画面から呼ばれた場合、破棄を待っている間に新しい PlayerController が登録されていることがある
-                // その場合は新しい PlayerController への参照を消さないよう、破棄したものが登録されたままのときだけ解除する
-                if (getActivePlayerController() === controller) {
-                    setActivePlayerController(null);
-                }
-            }
-
-            // ミニプレイヤー (または永続コンテナ) に残っている DPlayer の DOM 要素を削除する
-            findMiniPlayerDPlayerElement()?.remove();
-            const persistent_container = getMiniPlayerPersistentContainer();
-            if (persistent_container) {
-                persistent_container.replaceChildren();
-            }
-
-            // 状態をリセット
-            this.is_mini_player = false;
-            this.mini_player_state = null;
-            this.is_watching = false;
-            this.is_player_initialized = false;
-
-            console.log('[PlayerStore] Mini player closed and destroyed.');
+            // last_browse_path はリセットしない (視聴画面を開き直してもミニプレイヤーに縮小した際の戻り先として使うため)
         },
     }
 });

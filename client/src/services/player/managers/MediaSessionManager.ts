@@ -2,7 +2,7 @@
 
 import DPlayer from 'dplayer';
 
-import router from '@/router';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import PlayerManager from '@/services/player/PlayerManager';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -121,8 +121,8 @@ class MediaSessionManager implements PlayerManager {
                     artist: channels_store.channel.previous.name,
                     artwork: artwork,
                 });
-                // ルーティングを前のチャンネルに置き換える
-                await router.push({path: `/tv/watch/${channels_store.channel.previous.display_channel_id}`});
+                // 前のチャンネルに切り替える (ミニプレイヤーの表示中は、閲覧しているページを維持したまま切り替わる)
+                await playbackSession.switchLiveChannel(channels_store.channel.previous.display_channel_id);
             // ビデオ視聴: シリーズ番組の前の話数に切り替え
             } else {
                 // TODO: 未実装
@@ -137,8 +137,8 @@ class MediaSessionManager implements PlayerManager {
                     artist: channels_store.channel.next.name,
                     artwork: artwork,
                 });
-                // ルーティングを次のチャンネルに置き換える
-                await router.push({path: `/tv/watch/${channels_store.channel.next.display_channel_id}`});
+                // 次のチャンネルに切り替える (ミニプレイヤーの表示中は、閲覧しているページを維持したまま切り替わる)
+                await playbackSession.switchLiveChannel(channels_store.channel.next.display_channel_id);
             // ビデオ視聴: シリーズ番組の次の話数に切り替え
             } else {
                 // TODO: 未実装
