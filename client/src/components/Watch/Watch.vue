@@ -299,6 +299,17 @@ export default defineComponent({
     }
 }
 
+// ライブ視聴で追っかけ再生のシークバー (ChasePlaybackBar) を表示している + コントロール表示時のみ適用されるスタイル
+// 通知がシークバーと重ならないよう、シークバーの上に表示する
+.watch-container.watch-container--control-display .watch-player:has(> .chase-bar) {
+    .watch-player__dplayer .dplayer-notice {
+        bottom: 100px !important;
+        @include smartphone-vertical {
+            bottom: 88px !important;
+        }
+    }
+}
+
 // ビデオ視聴時 + コントロール表示時のみ適用されるスタイル
 .watch-container.watch-container--video.watch-container--control-display {
     .watch-player__dplayer {

@@ -126,10 +126,16 @@ export default defineComponent({
             this.playerStore.is_offline_playback = offline_video !== null;
             this.playerStore.offline_video = offline_video;
 
+            // URL の ?t= で再生を始める位置 (秒) が指定されている場合は、視聴履歴の位置よりそちらを優先する
+            // ライブ視聴画面の追っかけ再生のシークバーから、クリックした位置で録画中の番組を開く際に使う
+            const seek_seconds_text = this.$route.query.t;
+            const seek_seconds = typeof seek_seconds_text === 'string' && /^\d+(\.\d+)?$/.test(seek_seconds_text) ?
+                Number(seek_seconds_text) : null;
+
             // PlayerController を初期化し、グローバル参照にも設定する
             const controller = new PlayerController('Video');
             setActivePlayerController(controller);
-            await controller.init();
+            await controller.init({default_quality: null, playback_rate: null, seek_seconds: seek_seconds});
         },
 
         // 再生セッションを破棄する
