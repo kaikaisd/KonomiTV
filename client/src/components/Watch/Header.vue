@@ -23,7 +23,7 @@
         </button>
         <!-- ミニプレイヤー化ボタン: クリックすると視聴画面をミニプレイヤーに縮小して他のページを閲覧できる -->
         <button class="watch-header__minimize-button" v-ripple
-            v-ftooltip.bottom="'ミニプレイヤー'" @click.stop="minimizePlayer">
+            v-ftooltip.bottom="'ミニプレイヤー'" @click.stop="playbackSession.minimize()">
             <Icon icon="fluent:picture-in-picture-exit-20-filled" width="20px" />
         </button>
         <span class="watch-header__now">
@@ -35,12 +35,13 @@
 <script lang="ts">
 
 import { mapStores } from 'pinia';
-import { defineComponent, PropType } from 'vue';
+import { defineComponent, markRaw, PropType } from 'vue';
 
 import type { Dayjs } from 'dayjs';
 
+import playbackSession from '@/services/player/PlaybackSessionController';
 import useChannelsStore from '@/stores/ChannelsStore';
-import usePlayerStore, { IMiniPlayerState } from '@/stores/PlayerStore';
+import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { dayjs, ProgramUtils } from '@/utils';
 
@@ -58,6 +59,9 @@ export default defineComponent({
             // ユーティリティをテンプレートで使えるように
             Utils: Object.freeze(Utils),
             ProgramUtils: Object.freeze(ProgramUtils),
+
+            // ミニプレイヤーへの縮小に使う、視聴画面のルートから独立した再生セッション
+            playbackSession: markRaw(playbackSession),
 
             // 現在時刻 (ライブ再生時は現在時刻、録画再生時は設定に応じて録画当時の時刻または現在時刻)
             time: dayjs().format(Utils.isSmartphoneHorizontal() ? 'HH:mm:ss' : 'YYYY/MM/DD HH:mm:ss'),
@@ -127,31 +131,6 @@ export default defineComponent({
             this.time_update_timer_id = window.setTimeout(() => {
                 this.scheduleTimeUpdate();
             }, this.updateTimeCore());
-        },
-        // 視聴画面をミニプレイヤーに縮小する
-        minimizePlayer() {
-            // 現在の再生情報からミニプレイヤーの状態を構築する
-            const is_live = this.playback_mode === 'Live';
-            const title = is_live
-                ? (this.channelsStore.channel.current.program_present?.title ?? this.channelsStore.channel.current.name)
-                : this.playerStore.recorded_program.title;
-            const channel_id = is_live ? this.channelsStore.display_channel_id : null;
-            const video_id = is_live ? null : this.playerStore.recorded_program.id;
-            const route_path = this.$route.fullPath;
-
-            const state: IMiniPlayerState = {
-                playback_mode: this.playback_mode,
-                route_path: route_path,
-                title: title,
-                channel_id: channel_id,
-                video_id: video_id,
-            };
-
-            // ミニプレイ���ーモードに移行 (DPlayer の DOM を永続コンテナに退避する)
-            this.playerStore.minimizePlayer(state);
-
-            // 元のページ (テレビホームまたはビデオホーム) に遷移する
-            this.$router.push({ path: is_live ? '/tv/' : '/videos/' });
         },
     },
     created() {

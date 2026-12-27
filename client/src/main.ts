@@ -15,6 +15,7 @@ import FloatingVue from '@/plugins/floating-vue';
 import vuetify, { applyAccentColor, applyThemeMode } from '@/plugins/vuetify';
 import router from '@/router';
 import OfflineVideos from '@/services/OfflineVideos';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import useSettingsStore, {
     getLocalStorageSettings,
     getNormalizedLocalClientSettings,
@@ -45,6 +46,10 @@ app.use(createPinia());
 
 // Iconify (アイコン) のグローバルコンポーネントを登録
 app.component('Icon', Icon);
+
+// 視聴画面のルートへの遷移・離脱に合わせて再生を開始・終了するイベントを登録する
+// 最初のページ遷移から検知できるよう、app.use(router) より前に登録する必要がある
+playbackSession.attachRouter(router);
 
 // Vue Router を使う
 app.use(router);

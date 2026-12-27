@@ -399,7 +399,7 @@ class LiveDataBroadcastingManager implements PlayerManager {
             this.resize_observer = new ResizeObserver((entries: ResizeObserverEntry[]) => {
                 // データ放送画面の拡大/縮小率を再計算
                 const entry = entries[0];
-                // ミニプレイヤーへの DOM 移動中にコンテナサイズが 0 になることがあるため、0 の場合はスキップする
+                // 視聴画面が非表示の間はコンテナサイズが 0 になるため、0 の場合はスキップする
                 if (entry.contentRect.width === 0 || entry.contentRect.height === 0) return;
                 this.calculateBMLBrowserScaleFactor(entry.contentRect.width, entry.contentRect.height);
             });
