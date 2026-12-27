@@ -187,6 +187,20 @@
                     </v-col>
                 </v-row>
 
+                <!-- 字幕・データ放送の録画 (録画しない場合は、録画時にそのストリームを取り除いて保存する) -->
+                <v-row class="mt-1">
+                    <v-col cols="6">
+                        <v-select v-model="recordSettings.caption_recording_mode" :items="streamRecordingItems"
+                            item-title="label" item-value="value" label="字幕" variant="outlined" density="compact"
+                            hint="字幕はほとんど録画容量を消費しません" persistent-hint />
+                    </v-col>
+                    <v-col cols="6">
+                        <v-select v-model="recordSettings.data_broadcasting_recording_mode" :items="streamRecordingItems"
+                            item-title="label" item-value="value" label="データ放送" variant="outlined" density="compact"
+                            hint="録画しないと 30 分で約 500MB 削減できます" persistent-hint />
+                    </v-col>
+                </v-row>
+
                 <v-divider class="mb-4" />
 
                 <!-- プレビュー検索 -->
@@ -651,6 +665,14 @@ watch(() => props.modelValue, async (opened) => {
 });
 
 // 放送種別の選択肢
+// 字幕・データ放送を録画するかどうかの選択肢
+// デフォルトは、サーバー設定 (config.yaml の recording.record_caption / record_data_broadcasting) に従う
+const streamRecordingItems: { label: string; value: IRecordSettings['caption_recording_mode'] }[] = [
+    { label: 'デフォルト設定を使う', value: 'Default' },
+    { label: '録画する', value: 'Enable' },
+    { label: '録画しない', value: 'Disable' },
+];
+
 const broadcastTypeItems = [
     { label: 'すべて', value: 'All' },
     { label: '無料放送のみ', value: 'FreeOnly' },

@@ -303,6 +303,35 @@
                     <span class="ml-1">保存先フォルダを追加</span>
                 </v-btn>
             </div>
+            <!-- 録画 (Mirakurun バックエンドの録画エンジンの設定。EDCB バックエンドでは EDCB 側の設定に従う) -->
+            <template v-if="server_settings.general.backend === 'Mirakurun'">
+                <div class="settings__content-heading mt-6">
+                    <Icon icon="fluent:record-20-regular" width="22px" />
+                    <span class="ml-2">録画</span>
+                </div>
+                <div class="settings__item settings__item--switch">
+                    <label class="settings__item-heading" for="record_caption">字幕を録画する</label>
+                    <label class="settings__item-label" for="record_caption">
+                        無効にすると、録画時に字幕・文字スーパーのストリームを取り除いて保存します。<br>
+                        字幕はほとんど録画容量を消費しないため、有効のままにすることをおすすめします。<br>
+                        録画予約・自動予約ルールごとに [録画する] [録画しない] を指定した場合は、そちらが優先されます。<br>
+                    </label>
+                    <v-switch class="settings__item-switch" color="primary" id="record_caption" hide-details
+                        v-model="server_settings.recording.record_caption">
+                    </v-switch>
+                </div>
+                <div class="settings__item settings__item--switch">
+                    <label class="settings__item-heading" for="record_data_broadcasting">データ放送を録画する</label>
+                    <label class="settings__item-label" for="record_data_broadcasting">
+                        無効にすると、録画時にデータ放送のストリームだけを取り除いて保存します (字幕は残ります)。<br>
+                        データ放送は 30 分で 500MB 以上の録画容量を消費するため、無効にすると録画ファイルのサイズを大きく削減できます。<br>
+                        録画予約・自動予約ルールごとに [録画する] [録画しない] を指定した場合は、そちらが優先されます。<br>
+                    </label>
+                    <v-switch class="settings__item-switch" color="primary" id="record_data_broadcasting" hide-details
+                        v-model="server_settings.recording.record_data_broadcasting">
+                    </v-switch>
+                </div>
+            </template>
             <!-- 録画ファイルのバックアップ (NAS やクラウドストレージの認証情報を含むため、管理者アカウントでログインしている場合のみ表示する) -->
             <template v-if="is_disabled === false">
                 <div class="settings__content-heading mt-6">
