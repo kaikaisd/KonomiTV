@@ -3,6 +3,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 
 import Settings from '@/services/Settings';
+import usePlayerStore from '@/stores/PlayerStore';
 import useUserStore from '@/stores/UserStore';
 import Utils from '@/utils';
 
@@ -305,7 +306,11 @@ router.beforeResolve((to, from, next) => {
         '/tv/watch/',
         '/videos/watch/',
     ];
-    if (document.startViewTransition && !no_transition_routes.some((route) => to.path.startsWith(route) && from.path.startsWith(route))) {
+    // ミニプレイヤーへの縮小と視聴画面への復帰では、遷移アニメーションの間に再生中の映像が止まって見えるため適用しない
+    const player_store = usePlayerStore();
+    const is_mini_player_transition = player_store.is_minimizing === true ||
+        (player_store.is_mini_player === true && no_transition_routes.some((route) => to.path.startsWith(route)));
+    if (document.startViewTransition && is_mini_player_transition === false && !no_transition_routes.some((route) => to.path.startsWith(route) && from.path.startsWith(route))) {
         document.startViewTransition(() => {
             next();
         });

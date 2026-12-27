@@ -15,6 +15,8 @@ import FloatingVue from '@/plugins/floating-vue';
 import vuetify, { applyAccentColor, applyThemeMode } from '@/plugins/vuetify';
 import router from '@/router';
 import OfflineVideos from '@/services/OfflineVideos';
+import playbackSession from '@/services/player/PlaybackSessionController';
+import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore, {
     getLocalStorageSettings,
     getNormalizedLocalClientSettings,
@@ -45,6 +47,10 @@ app.use(createPinia());
 
 // Iconify (アイコン) のグローバルコンポーネントを登録
 app.component('Icon', Icon);
+
+// 視聴画面のルートへの遷移・離脱に合わせて再生を開始・終了するイベントを登録する
+// 最初のページ遷移から検知できるよう、app.use(router) より前に登録する必要がある
+playbackSession.attachRouter(router);
 
 // Vue Router を使う
 app.use(router);
@@ -132,7 +138,11 @@ let is_updating_watched_history = false;
 settings_store.$subscribe(async () => {
 
     // テーマ設定の変更を即座に反映する
-    applyThemeMode(settings_store.settings.theme_mode);
+    // 通常の視聴画面では常にダークテーマを使うため、視聴履歴の更新などで設定データが変わっても上書きしない
+    // (視聴画面を閉じる、またはミニプレイヤーに縮小したときに、Watch.vue がユーザーの設定しているテーマモードに戻す)
+    if (usePlayerStore().is_expanded === false) {
+        applyThemeMode(settings_store.settings.theme_mode);
+    }
     applyAccentColor(
         settings_store.settings.accent_color_primary,
         settings_store.settings.accent_color_secondary,

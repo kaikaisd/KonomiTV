@@ -423,6 +423,10 @@ export default defineComponent({
 
         // パネルで Twitter タブが表示されているかどうか
         isTwitterPanelVisible(): boolean {
+            // ミニプレイヤーの表示中はパネルごと非表示になる
+            if (this.playerStore.is_expanded === false) {
+                return false;
+            }
             if (this.playback_mode === 'Live') {
                 return this.playerStore.tv_panel_active_tab === 'Twitter';
             } else {
