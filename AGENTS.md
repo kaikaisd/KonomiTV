@@ -102,6 +102,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `NotFound.vue`: 404 エラーページ
   - `components/`: Vue コンポーネント
     - `Watch/`: テレビ・録画番組視聴画面向けコンポーネント群
+      - `ChasePlaybackBar.vue`: ライブ視聴中のチャンネルで番組を録画しているときに表示する、録画中の番組の追っかけ再生へ切り替えるシークバー (追っかけ再生中は `Header.vue` の [ライブに戻る] でライブ視聴へ戻れる)
       - `Panel/`: 視聴画面右側のパネル内表示用コンポーネント群
         - `Twitter/`: ツイート検索/タイムライン表示/キャプチャ管理/ツイート表示用コンポーネント群
     - `Settings/`: 設定ページから呼び出されるダイアログコンポーネント群
@@ -118,7 +119,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `player/`: KonomiTV の視聴画面で用いられるライブ/ビデオプレイヤーのロジック (重要)
       - `managers/`: PlayerController に紐づく様々な機能のロジックを提供し、各機能に責任を持つ PlayerManager 群
         - `TLVDataBroadcastingManager.ts`: BS4K/BS8K (MMT/TLV) の ARIB STD-B62 HTML5 データ放送を libaribhtml5 で表示する PlayerManager（`/data-broadcast/` スコープの VFS Service Worker を利用する）
-      - `PlayerController.ts`: 動画プレイヤーである DPlayer に関連するロジックを丸ごとラップするクラスで、KonomiTV の再生系ロジックの中核を担う
+      - `PlayerController.ts`: 動画プレイヤーである DPlayer に関連するロジックを丸ごとラップするクラスで、KonomiTV の再生系ロジックの中核を担う（ビデオ視聴のオリジナル画質 (mpeg2toh264) では、再生位置が進んでいるのに Deinterlacer の描画だけが止まった場合に、現在の再生位置へシークして描画を再開させる監視 `setupVideoRenderWatchdog()` を含む）
   - `utils/`: ユーティリティ関数とヘルパー
   - `workers/`: 重い処理をバックグラウンドで実行するための Web Workers コード (with Comlink)
   - `styles/`: グローバル CSS の定義 (グローバル CSS は `App.vue` の方がメイン)

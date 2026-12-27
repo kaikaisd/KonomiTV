@@ -15,6 +15,12 @@
             {{ProgramUtils.getProgramTime(playback_mode === 'Live' ? channelsStore.channel.current.program_present : playerStore.recorded_program, true)}}
         </span>
         <v-spacer></v-spacer>
+        <!-- 追っかけ再生中は、録画しているチャンネルのライブ視聴に戻るボタンを表示する -->
+        <button v-if="live_watch_path !== null" class="watch-header__live-button" v-ripple
+            v-ftooltip.bottom="'録画しているチャンネルのライブ視聴に戻る'" @click.stop="$router.push(live_watch_path)">
+            <span class="watch-header__live-button-dot"></span>
+            <span>ライブに戻る</span>
+        </button>
         <!-- ミニプレイヤー化ボタン: クリックすると視聴画面をミニプレイヤーに縮小して他のページを閲覧できる -->
         <button class="watch-header__minimize-button" v-ripple
             v-ftooltip.bottom="'ミニプレイヤー'" @click.stop="minimizePlayer">
@@ -65,6 +71,15 @@ export default defineComponent({
     },
     computed: {
         ...mapStores(useChannelsStore, usePlayerStore, useSettingsStore),
+
+        // 追っかけ再生中に、録画しているチャンネルのライブ視聴画面へ戻るためのパス
+        // 録画中の番組を再生していない場合や、録画したチャンネルが分からない場合は null
+        live_watch_path(): string | null {
+            if (this.playback_mode !== 'Video') return null;
+            const recorded_program = this.playerStore.recorded_program;
+            if (recorded_program.recorded_video.status !== 'Recording' || recorded_program.channel === null) return null;
+            return `/tv/watch/${recorded_program.channel.display_channel_id}`;
+        },
 
         // 元の放送時刻を表示すべきかどうか
         // 録画再生時かつ設定がオンの場合に true
@@ -319,6 +334,42 @@ export default defineComponent({
             margin-left: 8px;
             font-size: 13px;
         }
+    }
+
+    .watch-header__live-button {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 6px;
+        height: 32px;
+        margin-left: 8px;
+        padding: 0 12px;
+        border: none;
+        border-radius: 16px;
+        background: rgba(var(--v-theme-text), 0.1);
+        color: rgb(var(--v-theme-text));
+        font-size: 13px;
+        font-weight: bold;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover {
+            background: rgba(var(--v-theme-text), 0.18);
+        }
+
+        @include smartphone-vertical {
+            height: 28px;
+            padding: 0 10px;
+            font-size: 12px;
+        }
+    }
+
+    .watch-header__live-button-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: rgb(var(--v-theme-error));
     }
 
     .watch-header__minimize-button {

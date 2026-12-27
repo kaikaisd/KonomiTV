@@ -4,7 +4,7 @@ import assert from 'assert';
 import DPlayer, { DPlayerType } from 'dplayer';
 import Hls from 'hls.js';
 import { Mpeg2TsPlayer, supportsPassthrough } from 'mpeg2toh264/player';
-import { Deinterlacer, supportsDeinterlace } from 'mpeg2toh264/yadif';
+import { Deinterlacer, supportsDeinterlace, type DeinterlaceStats } from 'mpeg2toh264/yadif';
 import mpegts from 'mpegts.js';
 import { watch } from 'vue';
 
@@ -93,6 +93,11 @@ class PlayerController {
 
     // ビデオ視聴: ビデオストリームのアクティブ状態を維持するために Keep-Alive API にリクエストを送るインターバルのキャンセルする関数
     private video_keep_alive_interval_timer_cancel: (() => void) | null = null;
+
+    // ビデオ視聴: オリジナル画質 (mpeg2toh264) の再生中に、映像の描画だけが止まっていないかを監視するインターバルをキャンセルする関数
+    private video_render_watchdog_timer_cancel: (() => void) | null = null;
+    // ビデオ視聴: 描画の監視のために Deinterlacer の stats イベントに登録したリスナーの解除関数
+    private video_render_watchdog_detach: (() => void) | null = null;
 
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
     private is_offline_fallback_in_progress = false;
@@ -1459,6 +1464,11 @@ class PlayerController {
             }, 5 * 1000);
         }
 
+        // ビデオ視聴: オリジナル画質 (mpeg2toh264) の再生中に、映像の描画だけが止まったままになっていないかを監視する
+        if (this.playback_mode === 'Video') {
+            this.setupVideoRenderWatchdog();
+        }
+
         // 再生/停止されたときのイベント
         // デバイスの通知バーからの制御など、ブラウザの画面以外から動画の再生/停止が行われる事もあるため必要
         const on_play_or_pause = () => {
@@ -2218,6 +2228,92 @@ class PlayerController {
     }
 
 
+    /**
+     * ビデオ視聴のオリジナル画質 (mpeg2toh264) で、映像の描画だけが止まったままになった場合に自動で再開させる
+     * mpeg2toh264 は MPEG-2 映像をソフトウェアデコードして Deinterlacer の Canvas に描画し、video 要素では音声だけを再生する
+     * まれに再生位置 (音声) は進み続けているのに Canvas への描画だけが止まり、シークバーを動かすまで映像が止まったままになることがある
+     * シークすると mpeg2toh264 がデコードと描画をやり直して映像が再開するため、描画が止まったことを検出したら現在の再生位置へシークする
+     * 描画が続いているかは、Deinterlacer が描画している間だけ約 1 秒ごとに発火する stats イベントで判断する
+     */
+    private setupVideoRenderWatchdog(): void {
+        const player_store = usePlayerStore();
+
+        // 描画が止まったと判断するまでの、最後に描画を確認してからの経過時間 (ミリ秒)
+        // stats イベントは約 1 秒ごとのため、余裕を持たせて 4 秒とする
+        const RENDER_STALL_MS = 4000;
+        // 描画が止まったと判断するのに必要な、その間に進んだ再生位置 (秒)
+        // 再生位置も進んでいない場合は、通信待ちなど映像以外も止まっている状態のため、ここでは扱わない
+        const RENDER_STALL_PLAYBACK_SECONDS = 3;
+        // 自動でシークしてから、次に自動でシークするまでの最短の間隔 (ミリ秒)
+        // シークしても描画が戻らない場合に、シークを繰り返して再生を妨げないようにする
+        const RECOVERY_INTERVAL_MS = 10 * 1000;
+
+        // 監視している Deinterlacer (画質の切り替えやプレイヤーの再起動で作り直される)
+        let watched_deinterlacer: Deinterlacer | null = null;
+        // 最後に描画を確認した時刻 (performance.now()) と、そのときの再生位置 (秒)
+        let last_render_at = performance.now();
+        let last_render_playback_position = 0;
+        // 最後に自動でシークした時刻 (performance.now())
+        let last_recovery_at = 0;
+
+        // 描画を確認した時点を、現在の時刻と再生位置に更新する
+        const mark_rendered = () => {
+            last_render_at = performance.now();
+            last_render_playback_position = this.player?.video.currentTime ?? 0;
+        };
+        // 実際に Canvas へ描画された映像があった場合だけ、描画を確認したとみなす
+        const on_stats = (event: CustomEvent<DeinterlaceStats>) => {
+            if (event.detail.outputFps > 0) {
+                mark_rendered();
+            }
+        };
+
+        this.video_render_watchdog_timer_cancel = Utils.setIntervalInWorker(() => {
+            if (this.player === null || this.destroyed === true) return;
+
+            // オリジナル画質で、Deinterlacer が映像を描画している場合だけ監視する
+            const deinterlacer = this.player.type === 'mpeg2toh264' ? this.player.plugins.mpeg2toh264?.deinterlacer : null;
+            if (!(deinterlacer instanceof Deinterlacer) || deinterlacer.running !== true) {
+                this.video_render_watchdog_detach?.();
+                this.video_render_watchdog_detach = null;
+                watched_deinterlacer = null;
+                return;
+            }
+            // 監視する Deinterlacer が変わった場合は、stats イベントのリスナーを付け替えて監視をやり直す
+            if (deinterlacer !== watched_deinterlacer) {
+                this.video_render_watchdog_detach?.();
+                deinterlacer.addEventListener('stats', on_stats);
+                this.video_render_watchdog_detach = () => deinterlacer.removeEventListener('stats', on_stats);
+                watched_deinterlacer = deinterlacer;
+                mark_rendered();
+                return;
+            }
+
+            // 一時停止中・シーク中・読み込み中・タブが非表示のときは、描画が止まるのが正常な状態のため、監視の基準をリセットする
+            // (タブが非表示の間はブラウザが描画を止めるため、表示に戻った直後に誤ってシークしないようにする)
+            const video = this.player.video;
+            if (video.paused === true || video.seeking === true || document.hidden === true ||
+                player_store.is_loading === true || player_store.is_video_buffering === true) {
+                mark_rendered();
+                return;
+            }
+
+            // 再生位置は進み続けているのに描画が止まっている場合は、現在の再生位置へシークして描画を再開させる
+            const now = performance.now();
+            const stalled_ms = now - last_render_at;
+            const advanced_seconds = video.currentTime - last_render_playback_position;
+            if (stalled_ms >= RENDER_STALL_MS && advanced_seconds >= RENDER_STALL_PLAYBACK_SECONDS &&
+                now - last_recovery_at >= RECOVERY_INTERVAL_MS) {
+                console.warn(`\u001b[31m[PlayerController] Rendering stalled for ${(stalled_ms / 1000).toFixed(1)} seconds ` +
+                    `while playback advanced ${advanced_seconds.toFixed(1)} seconds. Seeking to ${video.currentTime.toFixed(1)} seconds to resume rendering.`);
+                last_recovery_at = now;
+                mark_rendered();
+                this.player.seek(video.currentTime);
+            }
+        }, 1000);
+    }
+
+
     /*
      * L字画面のクロップ設定に応じて映像のクロップを変更する
      */
@@ -2641,6 +2737,12 @@ class PlayerController {
             this.video_keep_alive_interval_timer_cancel();
             this.video_keep_alive_interval_timer_cancel = null;
         }
+        if (this.video_render_watchdog_timer_cancel !== null) {
+            this.video_render_watchdog_timer_cancel();
+            this.video_render_watchdog_timer_cancel = null;
+        }
+        this.video_render_watchdog_detach?.();
+        this.video_render_watchdog_detach = null;
         window.clearTimeout(this.watched_history_threshold_timer_id);
         window.clearTimeout(this.player_control_ui_hide_timer_id);
 
