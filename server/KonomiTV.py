@@ -42,6 +42,7 @@ from app.constants import (
 from app.utils.LogRotation import (
     CleanupOldArchiveLogs,
     CleanupOldEncoderLogs,
+    RecoverInterruptedArchiveLogs,
     SplitServerLogByDate,
 )
 
@@ -81,6 +82,7 @@ def main(
     ## サーバーログのアーカイブは SplitServerLogByDate() の最後でクリーンアップ済み
     ## 稼働中は日次ローテーションのたびに DailyRotatingFileHandler がクリーンアップするが、
     ## 停止していた期間の分はここで整理しておく
+    RecoverInterruptedArchiveLogs(ACCESS_LOG_ARCHIVE_RETENTION_DAYS, KONOMITV_ACCESS_LOG_PATH)
     CleanupOldArchiveLogs(ACCESS_LOG_ARCHIVE_RETENTION_DAYS, KONOMITV_ACCESS_LOG_PATH)
     CleanupOldEncoderLogs()
 

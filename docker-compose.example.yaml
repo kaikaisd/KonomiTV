@@ -12,6 +12,13 @@ services:
     # 標準の bridge モード (仮想ネットワーク) だと、ローカルホストとの通信が面倒
     # ref: https://inocop.hatenablog.com/entry/2018/12/18/131526
     network_mode: host
+    # コンテナの標準出力のログ (docker logs) が際限なく肥大化しないよう、サイズの上限を設定する
+    # 同じ内容は server/logs/ 以下にも日付別に保存される
+    logging:
+      driver: json-file
+      options:
+        max-size: '50m'
+        max-file: '3'
     # ボリュームのマウント設定
     # /host-rootfs/ はコンテナ内の KonomiTV からホストマシンのファイルを読み書きするために必要
     volumes:

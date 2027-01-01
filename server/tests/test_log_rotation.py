@@ -138,6 +138,66 @@ class LogRotationCleanupTest(unittest.TestCase):
 
         self.assertTrue(old.with_name(old.name + '.gz').exists())
 
+    def test_recovers_interrupted_compression(self) -> None:
+        """圧縮の中断で残ったファイルが、壊れた gzip を作り直した上で圧縮されることを検証する。"""
+
+        archive = self.write_archive(self.server_log_path, 3, 'interrupted\n' * 1000)
+        working = archive.rename(archive.with_name(archive.name + '.compressing'))
+        compressed = archive.with_name(archive.name + '.gz')
+        # 末尾の欠けた gzip と、書きかけの一時ファイルが残っている状態を再現する
+        compressed.write_bytes(gzip.compress(working.read_bytes())[:-10])
+        temporary = archive.with_name(archive.name + '.gz.tmp')
+        temporary.write_bytes(b'partial')
+
+        LogRotation.RecoverInterruptedArchiveLogs(30, self.server_log_path)
+
+        self.assertFalse(working.exists())
+        self.assertFalse(temporary.exists())
+        with gzip.open(compressed, 'rt', encoding='utf-8') as file:
+            self.assertEqual(file.read(), 'interrupted\n' * 1000)
+
+    def test_recovery_keeps_valid_compressed_archive(self) -> None:
+        """正常な圧縮済みアーカイブがある場合は、その内容を失わずに追記されることを検証する。"""
+
+        archive = self.write_archive(self.server_log_path, 3, 'second\n')
+        archive.rename(archive.with_name(archive.name + '.compressing'))
+        compressed = archive.with_name(archive.name + '.gz')
+        compressed.write_bytes(gzip.compress(b'first\n'))
+
+        LogRotation.RecoverInterruptedArchiveLogs(30, self.server_log_path)
+
+        with gzip.open(compressed, 'rt', encoding='utf-8') as file:
+            self.assertEqual(file.read(), 'first\nsecond\n')
+
+    def test_recovery_deletes_expired_and_ignores_other_logs(self) -> None:
+        """期限切れの中断ファイルは圧縮せずに削除し、他のログのファイルには触れないことを検証する。"""
+
+        expired = self.write_archive(self.server_log_path, 40, 'expired\n')
+        expired_working = expired.rename(expired.with_name(expired.name + '.compressing'))
+        access = self.write_archive(self.access_log_path, 40, 'access\n')
+        access_working = access.rename(access.with_name(access.name + '.compressing'))
+
+        LogRotation.RecoverInterruptedArchiveLogs(30, self.server_log_path)
+
+        self.assertFalse(expired_working.exists())
+        self.assertFalse(expired.with_name(expired.name + '.gz').exists())
+        self.assertTrue(access_working.exists())
+
+    def test_failed_compression_keeps_original(self) -> None:
+        """圧縮中にディスクが満杯になった場合、元のログと既存の圧縮済みアーカイブが失われないことを検証する。"""
+
+        archive = self.write_archive(self.server_log_path, 3, 'second\n')
+        compressed = archive.with_name(archive.name + '.gz')
+        original = gzip.compress(b'first\n')
+        compressed.write_bytes(original)
+
+        with mock.patch.object(LogRotation.shutil, 'copyfileobj', side_effect=OSError('No space left on device')):
+            LogRotation.CleanupOldArchiveLogs(30, self.server_log_path)
+
+        self.assertEqual(archive.read_text(encoding='utf-8'), 'second\n')
+        self.assertEqual(compressed.read_bytes(), original)
+        self.assertEqual(len(list(self.archives_dir.iterdir())), 2)
+
     def test_cleanup_old_encoder_logs(self) -> None:
         """最終更新が保持日数より古いエンコーダーログだけが削除されることを検証する。"""
 
