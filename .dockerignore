@@ -11,5 +11,10 @@ server/.venv/
 # データベース: マイグレーションに失敗するのを防ぐ
 server/data/*
 
+# ログ: 実行時はホスト側のフォルダをマウントするため不要
+# 除外しないと、ビルドのたびに過去のログがすべて Docker イメージに複製され、ディスクを大量に消費してしまう
+server/logs/*
+!server/logs/.gitkeep
+
 # サードパーティーライブラリ: Docker 側でファイルを準備するため不要
 server/thirdparty/

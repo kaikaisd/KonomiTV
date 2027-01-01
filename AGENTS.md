@@ -224,7 +224,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `ProcessLimiter.py`: プロセスごとの同時実行数を制限するためのユーティリティクラス
     - `RecordingStatusProvider.py`: 録画バックエンドが把握している録画中ファイルパスの一覧を提供するクラス（追っかけ再生の対象判定に用いる）
     - `TelegramNotifier.py`: Telegram Bot 経由の録画完了通知送信クラス（サムネイル添付・HTML テンプレート展開・テスト通知対応）
-    - `LogRotation.py`: JST 基準で日次ローテーションを行うログハンドラー（サーバーログ・アクセスログ共通）と、前日より前のアーカイブの gzip 圧縮・保持期限を過ぎたアーカイブや古いエンコーダーログの削除
+    - `LogRotation.py`: JST 基準で日次ローテーションを行うログハンドラー（サーバーログ・アクセスログ共通）と、前日より前のアーカイブの gzip 圧縮・保持期限を過ぎたアーカイブや古いエンコーダーログの削除（圧縮中に強制終了されて残った `.compressing` は、起動時に `RecoverInterruptedArchiveLogs()` で回収する）
     - `FastAPITaskUtil.py`: FastAPI で定期実行タスクを定義するための `repeat_every` デコレーター（fastapi-utils から移植）
   - `app.py`: FastAPI アプリケーションやルーターの初期化・バックグラウンドタスクの定義
   - `config.py`: サーバー設定 (`config.yaml`) のロードとバリデーション・`ConfigFileWatcher` による config.yaml ホットリロード（`_ServerSettingsRecording` で録画終了マージン・ファイル名テンプレート・字幕/データ放送の録画のデフォルトを、`_ServerSettingsBackup` で録画ファイルのバックアップ先を管理）

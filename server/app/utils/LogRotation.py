@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import traceback
+import zlib
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
@@ -30,6 +31,14 @@ LOG_DATE_PATTERN = re.compile(r'^\[(\d{4}/\d{2}/\d{2}) \d{2}:\d{2}:\d{2}\.\d{3}\
 # gzip 圧縮済みアーカイブに付与する拡張子
 ## 例: KonomiTV-Server.20260212.log -> KonomiTV-Server.20260212.log.gz
 ARCHIVE_COMPRESSED_SUFFIX = '.gz'
+
+# gzip 圧縮中のアーカイブに一時的に付与する拡張子
+## 圧縮中にプロセスが強制終了されると、この拡張子のファイルが残る (RecoverInterruptedArchiveLogs() で回収する)
+ARCHIVE_COMPRESSING_SUFFIX = '.compressing'
+
+# 書き込み途中の圧縮済みアーカイブに一時的に付与する拡張子
+## 例: KonomiTV-Server.20260212.log.gz.tmp
+ARCHIVE_TEMPORARY_SUFFIX = '.tmp'
 
 
 def GetArchiveFilePattern(log_path: Path) -> re.Pattern[str]:
@@ -242,30 +251,138 @@ def CompressArchiveLog(archive_path: Path) -> None:
     # 圧縮中の一時ファイル名に一旦リネームしてから圧縮する
     ## Windows では他のハンドルが開いているファイルはリネームできないため、まだログが書き込まれうるファイルをここで検出してスキップできる
     ## また、リネーム後は同じ日付の未圧縮アーカイブ (起動時のログ分割で追記されるもの) と取り違えることがない
-    working_path = archive_path.with_name(archive_path.name + '.compressing')
+    working_path = archive_path.with_name(archive_path.name + ARCHIVE_COMPRESSING_SUFFIX)
+    # 中断された圧縮の元ファイルが残っている場合は、上書きして失わないよう次回起動時の回収に任せる
+    if working_path.exists() is True:
+        return
     try:
         archive_path.replace(working_path)
     except OSError:
         return
 
-    try:
-        # 既存の圧縮済みアーカイブがあれば末尾に gzip メンバーとして追記し、なければ新規作成する
-        with working_path.open('rb') as source_file, gzip.open(compressed_path, 'ab') as compressed_file:
-            shutil.copyfileobj(source_file, compressed_file)
-        working_path.unlink()
-    except OSError:
+    if CompressWorkingFile(working_path, compressed_path) is False:
         # 圧縮に失敗した場合は、次回のクリーンアップで再試行できるよう元のファイル名に戻す
         try:
             working_path.replace(archive_path)
         except OSError:
             pass
-        return
+
+
+def CompressWorkingFile(working_path: Path, compressed_path: Path) -> bool:
+    """
+    圧縮中の一時ファイル名にリネーム済みのログを gzip 圧縮し、成功したら元のファイルを削除する。
+
+    Args:
+        working_path (Path): 圧縮するファイルのパス (例: logs/archives/KonomiTV-Server.20260212.log.compressing)
+        compressed_path (Path): 圧縮済みアーカイブのパス (例: logs/archives/KonomiTV-Server.20260212.log.gz)
+
+    Returns:
+        bool: 圧縮に成功したかどうか
+    """
+
+    # 圧縮済みアーカイブへ直接書き込むと、途中で強制終了されたりディスクが満杯になった際に壊れた gzip が残ってしまう
+    ## 一時ファイルに書き終えてから置き換えることで、圧縮済みアーカイブが常に完全な状態であることを保証する
+    temporary_path = compressed_path.with_name(compressed_path.name + ARCHIVE_TEMPORARY_SUFFIX)
+    try:
+        # 既存の圧縮済みアーカイブがあれば引き継ぎ、その末尾に gzip メンバーとして追記する
+        if compressed_path.exists() is True:
+            shutil.copyfile(compressed_path, temporary_path)
+        else:
+            temporary_path.unlink(missing_ok=True)
+        with working_path.open('rb') as source_file, gzip.open(temporary_path, 'ab') as compressed_file:
+            shutil.copyfileobj(source_file, compressed_file)
+        temporary_path.replace(compressed_path)
+    except OSError:
+        # 書きかけの一時ファイルがディスクを消費し続けないよう削除する
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+    # 圧縮済みアーカイブが完成したので、元のファイルを削除する
+    ## ここで失敗を返すと同じ内容が再び追記されてしまうため、削除に失敗しても圧縮自体は成功扱いとする
+    try:
+        working_path.unlink()
+    except OSError:
+        pass
 
     # Docker 上のサーバープロセスは root で実行されるため、一般ユーザー権限でも閲覧・削除できるよう権限を緩める
     try:
         compressed_path.chmod(0o666)
     except (NotImplementedError, OSError):
         pass
+    return True
+
+
+def RecoverInterruptedArchiveLogs(retention_days: int | None, log_path: Path = KONOMITV_SERVER_LOG_PATH) -> None:
+    """
+    圧縮中にプロセスが強制終了されて残ったファイルを回収する。
+
+    残ったファイルは通常のアーカイブの命名規則に一致せず、CleanupOldArchiveLogs() の対象にならないため、
+    ここで回収しないと未圧縮のまま永久にディスクを消費し続ける。
+    稼働中に呼び出すと、別のハンドラーが圧縮している最中のファイルを横取りしかねないため、必ずサーバーの起動時にのみ呼び出すこと。
+
+    Args:
+        retention_days (int | None): アーカイブ保持日数。None の場合は無期限保持 (圧縮の再試行のみ行う)。
+        log_path (Path): 回収対象のアーカイブのローテーション元のログファイルのパス (省略時はサーバーログ)
+    """
+
+    # アーカイブディレクトリがまだ存在しない場合は、対象がないため即終了する
+    if LOGS_ARCHIVES_DIR.exists() is False:
+        return
+
+    archive_file_pattern = GetArchiveFilePattern(log_path)
+
+    # 書きかけの圧縮済みアーカイブは不完全なため削除する (元のファイルは .compressing として残っている)
+    for temporary_path in LOGS_ARCHIVES_DIR.glob(f'{log_path.stem}.*{ARCHIVE_TEMPORARY_SUFFIX}'):
+        if archive_file_pattern.match(temporary_path.name.removesuffix(ARCHIVE_TEMPORARY_SUFFIX)) is None:
+            continue
+        try:
+            temporary_path.unlink()
+        except OSError:
+            continue
+
+    # 保持日数が無効（未設定または 0 以下）の場合は、安全のため削除処理を行わない
+    delete_before_date = None
+    if retention_days is not None and retention_days >= 1:
+        delete_before_date = timezone.now().date() - timedelta(days=retention_days)
+
+    for working_path in sorted(LOGS_ARCHIVES_DIR.glob(f'{log_path.stem}.*{ARCHIVE_COMPRESSING_SUFFIX}')):
+        # 命名規則から外れるファイルは、他用途の可能性があるため触らない
+        archive_name = working_path.name.removesuffix(ARCHIVE_COMPRESSING_SUFFIX)
+        match = archive_file_pattern.match(archive_name)
+        if match is None or match.group(2) is not None:
+            continue
+        try:
+            archive_date = datetime.strptime(match.group(1), '%Y%m%d').date()
+        except ValueError:
+            continue
+
+        # 保存期間を超えたものは、時間のかかる圧縮を行わずにそのまま削除する
+        if delete_before_date is not None and archive_date < delete_before_date:
+            try:
+                working_path.unlink()
+            except OSError:
+                pass
+            continue
+
+        # 以前のバージョンでは圧縮済みアーカイブへ直接書き込んでいたため、中断されると末尾の欠けた gzip が残っている
+        ## 壊れた gzip に追記すると以降の内容を展開できなくなるので、最後まで展開できなければ削除して作り直す
+        compressed_path = working_path.with_name(archive_name + ARCHIVE_COMPRESSED_SUFFIX)
+        try:
+            if compressed_path.exists() is True:
+                try:
+                    with gzip.open(compressed_path, 'rb') as compressed_file:
+                        while compressed_file.read(1024 * 1024):
+                            pass
+                except (EOFError, gzip.BadGzipFile, zlib.error):
+                    compressed_path.unlink()
+        except OSError:
+            continue
+
+        # 失敗した場合は .compressing のまま残し、次回起動時に再試行する
+        CompressWorkingFile(working_path, compressed_path)
 
 
 def CleanupOldArchiveLogs(retention_days: int | None, log_path: Path = KONOMITV_SERVER_LOG_PATH) -> None:
@@ -546,6 +663,7 @@ def SplitServerLogByDate() -> None:
                 except OSError:
                     pass
 
-    # 分割の成否にかかわらず、期限切れアーカイブのクリーンアップを最後に実行する
+    # 分割の成否にかかわらず、中断された圧縮の回収と期限切れアーカイブのクリーンアップを最後に実行する
     finally:
+        RecoverInterruptedArchiveLogs(SERVER_LOG_ARCHIVE_RETENTION_DAYS)
         CleanupOldArchiveLogs(SERVER_LOG_ARCHIVE_RETENTION_DAYS)
