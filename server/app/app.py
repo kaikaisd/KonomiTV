@@ -26,6 +26,7 @@ from app.models.Program import Program
 from app.recording.MirakurunRecordingTask import MirakurunRecordingTask
 from app.recording.MirakurunRuleMatchTask import MirakurunRuleMatchTask
 from app.routers import (
+    AnimeSeasonsRouter,
     BangumiRouter,
     BlueskyRouter,
     CapturesRouter,
@@ -81,6 +82,7 @@ app.include_router(LiveStreamsRouter.router)
 app.include_router(VideoStreamsRouter.router)
 app.include_router(ReservationsRouter.router)
 app.include_router(ReservationConditionsRouter.router)
+app.include_router(AnimeSeasonsRouter.router)
 app.include_router(RecordingPresetsRouter.router)
 app.include_router(CapturesRouter.router)
 app.include_router(EncodingTasksRouter.router)

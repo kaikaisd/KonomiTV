@@ -32,13 +32,19 @@ EDCB を使わず、Mirakurun バックエンドのみで録画予約が行え�
 |------|------|
 | **キーワード検索** | 番組名・説明文へのキーワード一致（正規表現・大小文字区別・タイトルのみ検索に対応） |
 | **除外キーワード** | 指定キーワードを含む番組をルールから除外 |
-| **チャンネルタイプ絞り込み** | 地デジ / BS / CS / CATV / SKY / BS4K から対象タイプを選択 |
+| **チャンネルタイプ絞り込み** | 地デジ / BS / CS / CATV / SKY から対象タイプを選択 |
 | **ジャンル絞り込み** | ARIB 大分類ジャンルで対象番組を絞り込み（除外モードにも対応） |
 | **曜日・時間帯指定** | 対象曜日と時間帯の範囲でフィルタリング（除外モードにも対応） |
 | **放送種別フィルタ** | 無料放送のみ / 有料放送のみ / すべてから選択 |
 | **番組長フィルタ** | 最短・最長番組長（分単位）で短すぎる/長すぎる番組を除外 |
 | **重複タイトルチェック** | 同タイトルを再録画しないよう、チャンネル単位またはすべてのチャンネルで重複チェック |
 | **プレビュー検索** | 保存前に条件に一致する番組を検索して件数・タイトルを確認 |
+| **字幕・データ放送の録画設定** | 字幕・データ放送を録画するかどうかをルールごとに指定 |
+
+- 番組表からルールを追加すると、番組名から話数やサブタイトルを除いたシリーズ名が、キーワードの初期値になります
+- ルール一覧は有効 / 無効 / アーカイブに分けて表示し、ルールごとに追加された録画予約を展開して確認できます
+- ルールから追加された録画予約には「ルール #ID」タグが付き、タグからルールへ移動できます
+- 使わなくなったルールはアーカイブでき、「1クリックアーカイブ」で無効なルールをまとめてアーカイブできます
 
 ### 3. ストレージ使用量バー
 
@@ -106,7 +112,9 @@ Amatsukaze のプロファイルと同様に、用途別の設定セットを複
 #### CM 区間検出
 
 - 録画ファイルのバックグラウンド解析時に CM 区間を自動検出し DB に保存
-- `.chapter.txt` が存在する場合はそれを使用、ない場合は FFmpeg の音声エネルギー解析で自動検出
+- `.chapter.txt` → join_logo_scp（ロゴ・シーンチェンジ・無音を併用した高精度な解析）→ FFmpeg の無音検出の順に、使える方法で検出
+  - join_logo_scp による解析には専用ランタイム（Linux x64 のみ）が必要です。未導入の環境では FFmpeg の無音検出を使います
+- 設定 → 全般の「録画番組の再生時に CM を自動でスキップする」を有効にすると、再生中に CM 区間を自動で飛ばします（デフォルト: オフ）
 - CM 除去・分離出力は検出済み CM 区間を用いて `filter_complex trim` で実行
 - 録画完了後に未解析の場合は、エンコード実行時にオンデマンドで検出
 
@@ -120,6 +128,7 @@ Amatsukaze のプロファイルと同様に、用途別の設定セットを複
 - 番組タイトル・チャンネル名・放送時刻・番組概要・録画サイズを通知メッセージに含める
 - `telegram_base_url` を設定することで、通知に「再生」ボタン（インラインキーボード）を付与可能
 - Mirakurun 録画・非 Mirakurun 録画（既存録画ファイルのメタデータ解析後）の両方に対応
+- 通知音を鳴らさずに送信するサイレント通知に対応（`telegram_silent_notification`）
 
 #### カスタムテンプレート
 
@@ -149,20 +158,98 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 - ファイル変更検出後、約 1 秒以内にインメモリ設定が更新される
 - UI 保存・手動編集の両方でホットリロードが機能する
 
+### 8. シーズンアニメの一括予約
+
+放送シーズン（3 か月）ごとのアニメの一覧から、録画したい作品を選んで自動予約ルールをまとめて作成できます。録画予約ページの「シーズンアニメ」からアクセスできます（Mirakurun バックエンド専用）。
+
+- **作品一覧**: 冬・春・夏・秋のシーズンごとに、作品の画像・紹介文・声優（CV）・放送開始日を表示
+- **一括予約**: 選んだ作品ごとに検索キーワードを編集し、録画するチャンネルを絞り込める。現在の番組表に一致する番組も予約前に確認可能
+- **自動アーカイブ**: シーズンが終わって番組表から番組がなくなると、ルールを自動で無効化し、「2027年冬アニメ」などのタグごとのフォルダにアーカイブ。番組表に続きの放送がある間は有効なまま残す
+
+作品情報は [Bangumi](https://bgm.tv/) から取得するため、サーバーから `api.bgm.tv` に接続できる必要があります。Bangumi アカウントは不要です。
+
+### 9. 録画ファイルの自動バックアップ
+
+録画が完了したファイルを、設定したバックアップ先へ自動でアップロードします。EDCB / Mirakurun のどちらで録画したファイルも対象です。
+
+| 種類 | バックアップ先 |
+|------|------|
+| `WebDAV` | WebDAV サーバー（Nextcloud / ownCloud のチャンクアップロード、Synology DSM / Apache の再開可能なアップロード、Cloudflare Access のサービストークン認証に対応） |
+| `Folder` | マウントした NAS の共有フォルダ・外付けディスク |
+| `S3` / `Glacier` | Amazon S3 / S3 Glacier |
+| `R2` | Cloudflare R2 |
+| `B2` | Backblaze B2 |
+| `GCSArchive` | Google Cloud Storage Archive |
+
+- 複数のバックアップ先を設定でき、失敗した場合は間隔を空けて自動で再試行
+- バックアップ先ごとに、同時アップロード数・速度の上限・録画中の一時停止・既存ファイルのスキップを設定可能
+- **今すぐバックアップ**: 設定 → サーバーのメンテナンスから、次回の定期実行を待たずに開始。すべてのバックアップ先への保存が完了し、放送から一定日数（既定 90 日）が経った録画は、一覧を確認した上で KonomiTV から削除することも可能
+- バックアップ先は、管理者アカウントでログインして設定 → サーバーから設定するか、`config.yaml` の `backup` に直接記述します（設定例は `config.example.yaml` を参照）
+
+### 10. 録画品質の確認と録画サイズの削減
+
+- **ドロップ警告**: 録画中にドロップ・エラー・スクランブルを集計し、問題のある録画には一覧で「ドロップあり」バッジを、視聴画面で警告を表示
+- **ドロップの詳細**: 録画ファイル情報ダイアログで、映像・音声・字幕などストリームごとの件数を確認可能。集計結果は EDCB 互換の `.err` ファイルに保存し、EDCB で録画したファイルの `.err` も読み取り可能
+- **字幕・データ放送を録画しない設定**: 不要なストリームを取り除いて保存し、録画ファイルのサイズを削減（Mirakurun バックエンド専用）。既定値は設定 → サーバーで、予約・ルールごとの設定は録画設定で変更可能
+
+### 11. 追っかけ再生
+
+録画中の番組を、録画の終了を待たずに最初から再生できます。
+
+- ビデオページの「追っかけ再生」に、録画中の番組を一覧表示
+- ライブ視聴中のチャンネルで番組を録画しているときは、録画の始まりから現在までのシークバーを表示。クリックした位置から追っかけ再生に切り替わる
+- 追っかけ再生中は「ライブに戻る」で、録画しているチャンネルのライブ視聴に戻れる
+
+### 12. ミニプレイヤー
+
+視聴中に他のページへ移動しても、画面右下の小さなプレイヤーで再生を続けられます。番組表や録画一覧を見ながら視聴し、いつでも元の視聴画面に戻れます。
+
+### 13. Bangumi 連携
+
+[Bangumi](https://bgm.tv/) アカウントと連携し、録画番組の視聴状況を反映できます。
+
+- 録画番組を 90% 以上再生すると、対応する話数を視聴済みとして Bangumi に送信
+- 録画番組と Bangumi の作品・話数は、連携したユーザーのコレクション（視聴中・視聴済み）をもとに自動で照合
+- 設定 → Bangumi 連携から、個人アクセストークンを使って連携。トークンは暗号化してサーバーに保存
+
+### 14. 録画番組の表示と管理
+
+- **表示形式**: リスト / カード（画面幅に合わせる）/ カード（4 × 3）を切り替え可能
+- **週間カレンダー**: 録画番組を曜日ごとに並べて表示
+- **放送中シリーズ一覧**: 現在放送中のシリーズと、録画済みの話数をまとめて表示
+- **チャンネルを選んで再解析**: 1 つの TS ファイルに複数のチャンネルが含まれる場合に、どのチャンネルとして解析するかを選択可能
+- **トランスコード済みファイルへの差し替え**: 録画ファイルを同じ番組のトランスコード版に差し替えても、番組情報を保持
+
+### 15. 複数端末での利用
+
+- **視聴履歴のマージ**: 複数の端末で視聴しても、番組ごとに新しい方の再生位置を残す
+- **端末ペアリング**: 文字入力が難しい端末を、別の端末でコードを入力して KonomiTV アカウントに連携するための承認ページ（`/pair/`）と API を追加
+
+### 16. ログの自動整理
+
+- サーバーログとアクセスログを日ごとに分割し、古いログを gzip で圧縮
+- 保持期間を過ぎたログを自動で削除（サーバーログ 30 日 / アクセスログ・エンコーダーログ 7 日）
+
 ## 追加・拡張した API
 
 ### 録画予約関連（Mirakurun バックエンド）
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| GET | `/api/reservations` | 録画予約一覧取得 |
-| POST | `/api/reservations` | 録画予約追加 |
-| PUT | `/api/reservations/{reservation_id}` | 録画予約更新 |
-| DELETE | `/api/reservations/{reservation_id}` | 録画予約削除 |
-| GET | `/api/reservation-conditions` | 自動予約ルール一覧取得 |
-| POST | `/api/reservation-conditions` | 自動予約ルール追加 |
-| PUT | `/api/reservation-conditions/{condition_id}` | 自動予約ルール更新 |
-| DELETE | `/api/reservation-conditions/{condition_id}` | 自動予約ルール削除 |
+| GET | `/api/recording/reservations` | 録画予約一覧取得 |
+| POST | `/api/recording/reservations` | 録画予約追加 |
+| PUT | `/api/recording/reservations/{reservation_id}` | 録画予約更新 |
+| DELETE | `/api/recording/reservations/{reservation_id}` | 録画予約削除 |
+| GET | `/api/recording/conditions` | 自動予約ルール一覧取得 |
+| POST | `/api/recording/conditions` | 自動予約ルール追加 |
+| PUT | `/api/recording/conditions/{reservation_condition_id}` | 自動予約ルール更新 |
+| DELETE | `/api/recording/conditions/{reservation_condition_id}` | 自動予約ルール削除 |
+| PUT | `/api/recording/conditions/{reservation_condition_id}/archive` | 自動予約ルールのアーカイブ |
+| DELETE | `/api/recording/conditions/{reservation_condition_id}/archive` | 自動予約ルールのアーカイブ解除 |
+| POST | `/api/recording/conditions/archive-disabled` | 無効な自動予約ルールの一括アーカイブ |
+| GET | `/api/recording/anime-seasons/{year}/{season}` | シーズンアニメ一覧取得 |
+| GET | `/api/recording/anime-seasons/subjects/{bangumi_subject_id}/casts` | シーズンアニメの声優一覧取得 |
+| POST | `/api/recording/anime-seasons/{year}/{season}/rules` | 選択したシーズンアニメの自動予約ルールを一括作成 |
 | POST | `/api/programs/search` | 番組検索（自動予約プレビュー・EDCB/Mirakurun 共通） |
 
 ### ストレージ関連
@@ -182,6 +269,34 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | PUT | `/api/encoding-tasks/{task_id}` | エンコードタスク更新（優先度変更・キャンセル） |
 | DELETE | `/api/encoding-tasks/{task_id}` | エンコードタスク削除 |
 | POST | `/api/encoding-tasks/{task_id}/retry` | エンコードタスクリトライ |
+| GET | `/api/encoding-tasks/{task_id}/download` | エンコード済みファイルのダウンロード |
+
+### バックアップ関連
+
+| メソッド | パス | 説明 |
+|---------|------|------|
+| GET | `/api/maintenance/recording-backups` | バックアップ状況取得 |
+| POST | `/api/maintenance/recording-backups/retry` | 失敗したバックアップの再試行 |
+| GET | `/api/maintenance/recording-backups/cleanup-candidates` | 削除できるバックアップ済みの古い録画の一覧取得 |
+| POST | `/api/maintenance/recording-backups/run` | バックアップの即時実行 |
+
+### 録画番組・視聴関連
+
+| メソッド | パス | 説明 |
+|---------|------|------|
+| GET | `/api/videos` | 録画番組一覧取得（チャンネル・ジャンル・録画状態・シリーズでの絞り込みと、1 ページの件数の指定を追加） |
+| GET | `/api/videos/{video_id}/recording-errors` | 録画時のドロップの詳細取得 |
+| GET | `/api/videos/{video_id}/available-channels` | 再解析で選択できるチャンネル一覧取得 |
+| GET | `/api/settings/client/watched-history` | 視聴履歴取得 |
+| PUT | `/api/settings/client/watched-history` | 視聴履歴更新（番組ごとにマージ） |
+
+### Bangumi 連携関連
+
+| メソッド | パス | 説明 |
+|---------|------|------|
+| POST | `/api/bangumi/auth` | 個人アクセストークンで連携 |
+| POST | `/api/bangumi/videos/{video_id}/progress` | 録画番組の視聴進捗を送信 |
+| DELETE | `/api/bangumi/logout` | 連携解除 |
 
 ### Telegram 通知関連
 
@@ -221,9 +336,19 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | `server/app/routers/VideosRouter.py` | `GET /api/videos/storage` エンドポイントを追加（ディスク単位重複排除・使用量集計）|
 | `server/app/schemas.py` | `FolderStorageInfo`・`StorageInfo`・エンコードプロファイル関連スキーマを追加 |
 | `server/app/metadata/CMSectionsDetector.py` | FFmpeg 音声エネルギー解析による CM 検出・`save(update_fields)` によるレースコンディション修正 |
-| `server/app/metadata/KeyFrameAnalyzer.py` | `save(update_fields)` によるレースコンディション修正 |
 | `server/app/metadata/ThumbnailGenerator.py` | `save(update_fields)` によるレースコンディション修正 |
 | `server/app/metadata/RecordedScanTask.py` | 録画中視聴時の解析スキップ競合バグを修正 |
+| `server/app/routers/AnimeSeasonsRouter.py` | **[新規]** シーズンアニメ一覧・一括予約 API |
+| `server/app/utils/SeasonalAnimeClient.py` | **[新規]** Bangumi からシーズンアニメと声優の情報を取得するクライアント |
+| `server/app/models/SeasonalAnimeRule.py` | **[新規]** 自動予約ルールと放送シーズンの紐付けモデル |
+| `server/app/models/ReservationConditionArchive.py` | **[新規]** 自動予約ルールのアーカイブ状態モデル |
+| `server/app/recording/TSRecordingProcessor.py` | **[新規]** ドロップの集計と、字幕・データ放送の除去 |
+| `server/app/backup/` | **[新規]** 録画ファイルの自動バックアップ |
+| `server/app/streams/RecordingPlaybackTracker.py` | **[新規]** 追っかけ再生の再生可能範囲の管理 |
+| `server/app/metadata/CMAnalyzer.py` | **[新規]** join_logo_scp による CM 区間解析 |
+| `server/app/utils/BangumiClient.py` | **[新規]** Bangumi 連携クライアント |
+| `server/app/models/DeviceAuth.py` | **[新規]** 端末ペアリングのモデル |
+| `server/app/utils/LogRotation.py` | **[新規]** ログの日次分割・圧縮・削除 |
 
 ### クライアント側 (TypeScript / Vue)
 
@@ -246,6 +371,17 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | `client/src/components/Videos/RecordedProgram.vue` | コンテキストメニューに「エンコードキューに追加」を追加 |
 | `client/src/router/index.ts` | エンコードキュー・エンコード設定ページのルート追加 |
 | `client/src/stores/VersionStore.ts` | バージョン情報ストアの更新 |
+| `client/src/views/Reservations/AnimeSeasons.vue` | **[新規]** シーズンアニメ一覧・一括予約ページ |
+| `client/src/views/Reservations/ReservationConditions.vue` | ルールの状態別表示・シーズンごとのアーカイブフォルダ・1クリックアーカイブ |
+| `client/src/components/Settings/BackupTargetSettings.vue` | **[新規]** バックアップ先の設定フォーム |
+| `client/src/components/Watch/MiniPlayer.vue` | **[新規]** ミニプレイヤーの操作 UI |
+| `client/src/components/Watch/ChasePlaybackBar.vue` | **[新規]** ライブ視聴画面の追っかけ再生シークバー |
+| `client/src/services/player/managers/RecordedCMSkipManager.ts` | **[新規]** CM 自動スキップ |
+| `client/src/views/Videos/Recording.vue` | **[新規]** 追っかけ再生できる録画中番組の一覧ページ |
+| `client/src/views/Videos/WeekKanban.vue` | **[新規]** 録画番組の週間カレンダー |
+| `client/src/views/Series/OnAir.vue` | **[新規]** 放送中シリーズ一覧ページ |
+| `client/src/views/Settings/Bangumi.vue` | **[新規]** Bangumi 連携設定ページ |
+| `client/src/views/Pair.vue` | **[新規]** 端末ペアリングの承認ページ |
 
 </details>
 
@@ -267,7 +403,7 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 
 録画番組のメタデータが解析されると、番組タイトルを自動解析してシリーズ（番組グループ）を自動的に作成します。
 
-- **TitleParser**: 番組タイトルから作品名・話数・サブタイトルを高精度に抽出するパーサー
+- **SeriesIndexer**: 番組タイトルから作品名・話数・サブタイトルを高精度に抽出するパーサー
   - 「〇〇 第3話」「〇〇 #03 サブタイトル」「〇〇（5）」など多様なフォーマットに対応
   - 半角/全角・括弧の揺れなども正規化して正確にグルーピング
 - **自動シリーズ作成**: 録画スキャン時に同一作品の番組を自動的にシリーズにまとめる
@@ -380,6 +516,7 @@ KonomiTV にアクセスする際にログインを必須にするサーバー�
 | GET | `/api/series` | シリーズ一覧取得（ソート・ページネーション対応） |
 | GET | `/api/series/{series_id}` | シリーズ詳細取得 |
 | GET | `/api/series/search` | シリーズ検索 |
+| GET | `/api/series/on-air` | 放送中シリーズ一覧取得 |
 | POST | `/api/series` | シリーズ新規作成 |
 | PUT | `/api/series/{series_id}` | シリーズ名変更 |
 | DELETE | `/api/series/{series_id}` | シリーズ削除 |
@@ -415,7 +552,7 @@ KonomiTV にアクセスする際にログインを必須にするサーバー�
 | ファイル | 変更内容 |
 |---------|---------|
 | `server/app/config.py` | `require_login` 設定フィールドの追加 |
-| `server/app/metadata/TitleParser.py` | **[新規]** 番組タイトル解析パーサー |
+| `server/app/metadata/SeriesIndexer.py` | **[新規]** 番組タイトルを解析してシリーズへ関連付けるクラス |
 | `server/app/metadata/RecordedScanTask.py` | シリーズ自動グルーピングロジックの追加 |
 | `server/app/models/Series.py` | シリーズモデルの拡張 |
 | `server/app/models/SeriesBroadcastPeriod.py` | 放送期間モデルの拡張 |

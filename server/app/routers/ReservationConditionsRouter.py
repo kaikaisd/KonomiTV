@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from app import logging, schemas
 from app.config import Config
 from app.models.ReservationConditionArchive import ReservationConditionArchive
+from app.models.SeasonalAnimeRule import SeasonalAnimeRule
 from app.routers.ReservationsRouter import (
     DecodeEDCBRecSettingData,
     EncodeEDCBRecSettingData,
@@ -581,10 +582,12 @@ async def GetMirakurunReservationCondition(reservation_condition_id: int) -> sch
     # このルールから生成された保留中・録画中の予約の数を数える
     reservations = await MirakurunReservation.filterByRecordingRule(rule.id, ['Pending', 'Recording'])
     is_archived = await ReservationConditionArchive.exists(backend='Mirakurun', reservation_condition_id=rule.id)
+    seasonal_rule = await SeasonalAnimeRule.get_or_none(recording_rule_id=rule.id)
     return schemas.ReservationCondition(
         id = rule.id,
         reservation_count = len(reservations),
         is_archived = is_archived,
+        seasonal_anime = seasonal_rule.toSchema() if seasonal_rule is not None else None,
         program_search_condition = rule.getProgramSearchCondition(),
         record_settings = rule.getRecordSettings(),
     )
@@ -625,6 +628,11 @@ async def ReservationConditionsAPI(
         # 削除済みのルールのアーカイブ状態を掃除してから、アーカイブされているルールの ID を取得する
         await PruneReservationConditionArchives('Mirakurun', {rule.id for rule in rules})
         archived_ids = await GetArchivedReservationConditionIds('Mirakurun')
+        # シーズンアニメ一覧から作成されたルールには、作品情報と放送シーズンを付与する
+        seasonal_animes = {
+            seasonal_rule.recording_rule_id: seasonal_rule.toSchema()
+            for seasonal_rule in await SeasonalAnimeRule.all()
+        }
 
         reserve_conditions: list[schemas.ReservationCondition] = []
         for rule in rules:
@@ -632,6 +640,7 @@ async def ReservationConditionsAPI(
                 id=rule.id,
                 reservation_count=reservation_counts.get(rule.id, 0),
                 is_archived=rule.id in archived_ids,
+                seasonal_anime=seasonal_animes.get(rule.id),
                 program_search_condition=rule.getProgramSearchCondition(),
                 record_settings=rule.getRecordSettings(),
             ))
@@ -711,6 +720,37 @@ async def RegisterReservationConditionAPI(
         )
 
     # どのキーワード自動予約条件 ID で追加されたかは sendAddAutoAdd() のレスポンスからは取れないので、201 Created を返す
+
+
+@router.post(
+    '/archive-disabled',
+    summary = '無効なキーワード自動予約条件一括アーカイブ API',
+    response_description = 'アーカイブ後のキーワード自動予約条件のリスト。',
+    response_model = schemas.ReservationConditions,
+)
+async def ReservationConditionsArchiveDisabledAPI(
+    edcb: Annotated[CtrlCmdUtil | None, Depends(GetCtrlCmdUtil)],
+):
+    """
+    無効化されているキーワード自動予約条件を、すべてまとめてアーカイブする。
+    """
+
+    conditions = await ReservationConditionsAPI(edcb)
+    archived_count = 0
+    for condition in conditions.reservation_conditions:
+        # 有効なルールと、既にアーカイブされているルールには何もしない
+        if condition.program_search_condition.is_enabled is True or condition.is_archived is True:
+            continue
+        await ReservationConditionArchive.get_or_create(
+            backend = Config().general.backend,
+            reservation_condition_id = condition.id,
+        )
+        condition.is_archived = True
+        archived_count += 1
+
+    logging.info(f'[ReservationConditionsRouter][ReservationConditionsArchiveDisabledAPI] '
+                 f'Archived {archived_count} disabled reservation condition(s).')
+    return conditions
 
 
 @router.get(

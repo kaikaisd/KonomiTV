@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, RootModel, computed_field
+from pydantic import BaseModel, Field, RootModel, StringConstraints, computed_field
 from tortoise.contrib.pydantic import PydanticModel
 from typing_extensions import TypedDict
 
@@ -610,6 +610,23 @@ class ReservationConditionUpdateRequest(BaseModel):
     # 録画設定
     record_settings: RecordSettings
 
+# シーズンアニメからキーワード自動予約条件をまとめて作成する
+class SeasonalAnimeRulesRegisterRequest(BaseModel):
+    # 予約する作品
+    animes: Annotated[list[SeasonalAnimeRuleRegisterItem], Field(min_length=1)]
+    # 検索対象を絞り込むチャンネル範囲のリスト (全作品に共通) / None の場合は全てのチャンネルが対象
+    service_ranges: list[ProgramSearchConditionService] | None = None
+    # 録画設定 (全作品に共通)
+    record_settings: RecordSettings
+
+# キーワード自動予約条件を作成するシーズンアニメ
+class SeasonalAnimeRuleRegisterItem(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    # 検索キーワード
+    ## 空のキーワードはすべてのアニメに一致してしまうため許可しない
+    keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 # ***** ユーザー *****
 
 class UserCreateRequest(BaseModel):
@@ -734,15 +751,70 @@ class ReservationCondition(BaseModel):
     # このキーワード自動予約条件がアーカイブされているかどうか
     ## 無効化したルールだけをアーカイブでき、アーカイブしたルールはルール一覧で折りたたんで表示する
     is_archived: bool = False
+    # シーズンアニメ一覧から作成したキーワード自動予約条件の場合は、その作品情報と放送シーズン
+    seasonal_anime: ReservationConditionSeasonalAnime | None = None
     # 番組検索条件
     program_search_condition: ProgramSearchCondition
     # 録画設定
     record_settings: RecordSettings
 
+# キーワード自動予約条件に紐付くシーズンアニメの情報
+class ReservationConditionSeasonalAnime(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    title: str
+    image_url: str | None
+    # 放送シーズン
+    year: int
+    season: Literal['Winter', 'Spring', 'Summer', 'Autumn']
+    # アーカイブの分類に使うタグ (例: 2027年冬アニメ)
+    tag: str
+
 # キーワード自動予約条件のリスト
 class ReservationConditions(BaseModel):
     total: int
     reservation_conditions: list[ReservationCondition]
+
+# 放送シーズン (3 か月) ごとのアニメの一覧
+class SeasonalAnimes(BaseModel):
+    total: int
+    # 放送シーズン
+    year: int
+    season: Literal['Winter', 'Spring', 'Summer', 'Autumn']
+    # アーカイブの分類に使うタグ (例: 2027年冬アニメ)
+    tag: str
+    # シーズンの初日と最終日
+    start_date: date
+    end_date: date
+    # シーズンが既に終了しているかどうか (終了したシーズンの作品は予約できない)
+    is_ended: bool
+    animes: list[SeasonalAnime]
+
+# シーズンアニメ
+class SeasonalAnime(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    title: str
+    image_url: str | None
+    # 作品の紹介文 (未登録の場合は空文字列)
+    introduction: str
+    # 放送開始日 (YYYY-MM-DD) / 未定の場合は None
+    air_date: str | None
+    # 話数 / 未定の場合は None
+    episode_count: int | None
+    # 作品名から生成した、EPG の番組名に一致しやすい検索キーワード
+    keyword: str
+    # この作品から既に作成されているキーワード自動予約条件の ID / まだない場合は None
+    reservation_condition_id: int | None = None
+
+# シーズンアニメの登場人物と声優の一覧
+class SeasonalAnimeCasts(BaseModel):
+    casts: list[SeasonalAnimeCast]
+
+# シーズンアニメの登場人物と声優
+class SeasonalAnimeCast(BaseModel):
+    character_name: str
+    voice_actor_names: list[str]
 
 # 番組検索条件
 class ProgramSearchCondition(BaseModel):

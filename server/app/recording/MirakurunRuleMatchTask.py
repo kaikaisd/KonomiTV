@@ -74,6 +74,7 @@ class MirakurunRuleMatchTask:
         while True:
             try:
                 await cls._processAllRules()
+                await cls._archiveEndedSeasonalRules()
             except asyncio.CancelledError:
                 raise
             except Exception as ex:
@@ -105,6 +106,54 @@ class MirakurunRuleMatchTask:
                 logging.error(f'MirakurunRuleMatchTask: Failed to process rule {rule.id}.', exc_info=ex)
 
     @classmethod
+    async def _archiveEndedSeasonalRules(cls) -> None:
+        """
+        シーズンアニメ一覧から作成されたルールのうち、放送シーズンが終了したものを無効化してアーカイブする。
+
+        シーズンの最終日を過ぎていても、番組表にまだ一致する番組があるルールは対象にしない。
+        2 クール作品や、最終回が翌月にずれ込んだ作品の録画が途中で止まってしまうのを防ぐためで、
+        一致する番組がなくなった時点でアーカイブする。
+        """
+        # 循環インポートを避けるため、ここでインポートする
+        from app.models.MirakurunReservation import MirakurunReservation
+        from app.models.Program import Program
+        from app.models.ReservationConditionArchive import ReservationConditionArchive
+        from app.models.SeasonalAnimeRule import SeasonalAnimeRule
+
+        seasonal_rules = [
+            seasonal_rule
+            for seasonal_rule in await SeasonalAnimeRule.filter(auto_archived_at=None).prefetch_related('recording_rule')
+            if seasonal_rule.getSeason().isEnded()
+        ]
+        if len(seasonal_rules) == 0:
+            return
+
+        # 番組表がまだ取得できていない場合は、放送が終わったのかどうかを判断できないため次回に持ち越す
+        ## 長期間停止していたサーバーの起動直後などが該当する
+        now = datetime.now(tz=JST)
+        if await Program.filter(start_time__gt=now + timedelta(days=3)).exists() is False:
+            return
+
+        for seasonal_rule in seasonal_rules:
+            rule = seasonal_rule.recording_rule
+            condition = rule.getProgramSearchCondition()
+
+            # 有効なルールは、放送予定の番組も録画中の番組もなくなるまで待つ
+            if condition.is_enabled is True:
+                if len(await cls._findMatchingPrograms(condition)) > 0:
+                    continue
+                if len(await MirakurunReservation.filterByRecordingRule(rule.id, ['Recording'])) > 0:
+                    continue
+                condition.is_enabled = False
+                rule.setProgramSearchCondition(condition)
+                await rule.save()
+
+            await ReservationConditionArchive.get_or_create(backend='Mirakurun', reservation_condition_id=rule.id)
+            seasonal_rule.auto_archived_at = now
+            await seasonal_rule.save()
+            logging.info(f'MirakurunRuleMatchTask: Archived rule {rule.id} because its anime season has ended.')
+
+    @classmethod
     async def _processRule(
         cls,
         rule: Any,
@@ -116,6 +165,20 @@ class MirakurunRuleMatchTask:
         Args:
             rule (MirakurunRecordingRule): 処理するルール
             condition (schemas.ProgramSearchCondition): デシリアライズ済みの番組検索条件
+        """
+        for prog in await cls._findMatchingPrograms(condition):
+            await cls._createReservationIfNeeded(prog, rule, condition)
+
+    @classmethod
+    async def _findMatchingPrograms(cls, condition: schemas.ProgramSearchCondition) -> list[dict[str, Any]]:
+        """
+        放送中または放送予定の番組のうち、番組検索条件に一致するものを取得する。
+
+        Args:
+            condition (schemas.ProgramSearchCondition): デシリアライズ済みの番組検索条件
+
+        Returns:
+            list[dict[str, Any]]: 一致した番組 (programs テーブルの行) のリスト
         """
         now = datetime.now(tz=JST)
         look_ahead = now + timedelta(days=cls.LOOK_AHEAD_DAYS)
@@ -167,9 +230,7 @@ class MirakurunRuleMatchTask:
 
         # --- Python による二次フィルタリング ---
         # キーワード・ジャンル・放送日時の条件はSQLで扱いにくいためPythonで評価する
-        for prog in programs:
-            if cls._matchesCondition(prog, condition):
-                await cls._createReservationIfNeeded(prog, rule, condition)
+        return [prog for prog in programs if cls._matchesCondition(prog, condition)]
 
     @classmethod
     def _matchesCondition(
@@ -237,10 +298,12 @@ class MirakurunRuleMatchTask:
             genres: list[dict[str, str]] = (
                 json.loads(raw_genres) if isinstance(raw_genres, str) else (raw_genres or [])
             )
+            # 中分類が空文字列または「その他」の場合は、大分類が一致すればすべての中分類に一致するとみなす
+            ## クライアントのルール編集ダイアログは大分類だけを選択でき、中分類を空文字列で保存する
             genre_match = any(
                 any(
                     g.get('major') == gr['major'] and
-                    (gr['middle'] == 'その他' or g.get('middle') == gr['middle'])
+                    (gr['middle'] in ('', 'その他') or g.get('middle') == gr['middle'])
                     for g in genres
                 )
                 for gr in condition.genre_ranges

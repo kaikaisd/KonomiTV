@@ -1,4 +1,5 @@
 
+import { type AnimeSeasonName } from '@/services/AnimeSeasons';
 import APIClient from '@/services/APIClient';
 import { IProgramSearchCondition } from '@/services/Programs';
 import { IRecordSettings } from '@/services/Reservations';
@@ -12,8 +13,23 @@ export interface IReservationCondition {
     reservation_count: number;
     // 無効化したルールだけをアーカイブでき、アーカイブしたルールはルール一覧で折りたたんで表示する
     is_archived: boolean;
+    // シーズンアニメ一覧から作成したルールの場合は、その作品情報と放送シーズン
+    seasonal_anime: IReservationConditionSeasonalAnime | null;
     program_search_condition: IProgramSearchCondition;
     record_settings: IRecordSettings;
+}
+
+/**
+ * キーワード自動予約条件に紐付くシーズンアニメの情報
+ */
+export interface IReservationConditionSeasonalAnime {
+    bangumi_subject_id: number;
+    title: string;
+    image_url: string | null;
+    year: number;
+    season: AnimeSeasonName;
+    // アーカイブの分類に使うタグ (例: 2027年冬アニメ)
+    tag: string;
 }
 
 /**
@@ -202,6 +218,21 @@ class ReservationConditions {
                     APIClient.showGenericError(response, 'キーワード自動予約条件のアーカイブに失敗しました。');
                     break;
             }
+            return null;
+        }
+
+        return response.data;
+    }
+
+    /**
+     * 無効化されているキーワード自動予約条件を、すべてまとめてアーカイブする
+     * @returns 成功した場合はアーカイブ後のキーワード自動予約条件情報のリスト、失敗した場合は null
+     */
+    static async archiveDisabledReservationConditions(): Promise<IReservationConditions | null> {
+        const response = await APIClient.post<IReservationConditions>('/recording/conditions/archive-disabled');
+
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, '無効なキーワード自動予約条件の一括アーカイブに失敗しました。');
             return null;
         }
 
