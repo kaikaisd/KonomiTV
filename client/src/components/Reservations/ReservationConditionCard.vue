@@ -19,6 +19,10 @@
                 </div>
             </div>
 
+            <!-- シーズンアニメの作品画像 -->
+            <img v-if="condition.seasonal_anime?.image_url" class="condition-card__thumbnail" loading="lazy" decoding="async"
+                referrerpolicy="no-referrer" :src="condition.seasonal_anime.image_url" :alt="condition.seasonal_anime.title">
+
             <!-- 中央：ルールの情報 -->
             <div class="condition-card__main">
                 <div class="condition-card__header-row">
@@ -31,6 +35,9 @@
                         <span v-else class="condition-card__keyword--empty">(キーワード指定なし・全番組対象)</span>
                     </div>
                     <div class="condition-card__badges">
+                        <v-chip v-if="condition.seasonal_anime !== null" color="secondary" size="small" variant="tonal">
+                            {{ condition.seasonal_anime.tag }}
+                        </v-chip>
                         <v-chip v-if="condition.is_archived" size="small" variant="tonal">
                             <Icon icon="fluent:archive-16-regular" width="14px" class="mr-1" />
                             アーカイブ済み
@@ -191,6 +198,14 @@ const emit = defineEmits<{
             color: rgb(var(--v-theme-text-darken-1));
             margin-top: -4px;
         }
+    }
+
+    &__thumbnail {
+        flex-shrink: 0;
+        width: 48px;
+        height: 68px;
+        border-radius: 4px;
+        object-fit: cover;
     }
 
     &__main {

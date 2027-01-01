@@ -30,9 +30,16 @@
                     <!-- ヘッダー行 -->
                     <div class="conditions-container__header">
                         <h2 class="conditions-container__section-title">自動予約ルール</h2>
-                        <v-btn color="primary" variant="flat" prepend-icon="fluent:add-20-regular" @click="openAddDialog">
-                            ルールを追加
-                        </v-btn>
+                        <div class="conditions-container__header-actions">
+                            <v-btn v-if="canShowRelatedReservations" variant="tonal" to="/reservations/anime-seasons">
+                                <Icon icon="fluent:calendar-star-20-regular" width="20px" class="mr-1" />
+                                シーズンアニメから追加
+                            </v-btn>
+                            <v-btn color="primary" variant="flat" @click="openAddDialog">
+                                <Icon icon="fluent:add-20-regular" width="20px" class="mr-1" />
+                                ルールを追加
+                            </v-btn>
+                        </div>
                     </div>
 
                     <!-- ルールリスト -->
@@ -55,6 +62,13 @@
                             <div class="conditions-section__title">
                                 {{ section.title }}
                                 <span class="conditions-section__count">{{ section.conditions.length }} 件</span>
+                                <template v-if="section.key === 'disabled'">
+                                    <v-spacer />
+                                    <v-btn size="small" variant="tonal" :loading="isArchivingDisabled" @click="archiveDisabledConditions">
+                                        <Icon icon="fluent:archive-20-regular" width="18px" class="mr-1" />
+                                        1クリックアーカイブ
+                                    </v-btn>
+                                </template>
                             </div>
                             <div v-if="section.conditions.length === 0" class="conditions-section__empty">
                                 {{ section.emptyMessage }}
@@ -91,25 +105,42 @@
                                     :class="{ 'conditions-section__chevron--expanded': isArchiveExpanded }" />
                             </div>
                             <div class="conditions-section__description">
-                                無効にしたルールをアーカイブすると、ここにまとめて表示されます。ルールを有効に戻すと、アーカイブも自動的に解除されます。
+                                無効にしたルールをアーカイブすると、ここにまとめて表示されます。ルールを有効に戻すと、アーカイブも自動的に解除されます。<br>
+                                シーズンアニメ一覧から追加したルールは、シーズンが終わって番組表から番組がなくなると、自動でここに移動します。
                             </div>
                             <v-expand-transition>
                                 <div v-if="isArchiveExpanded" class="conditions-section__list">
-                                    <ReservationConditionCard v-for="condition in archivedConditions" :key="condition.id"
-                                        :condition="condition"
-                                        :reservations="relatedReservations.get(condition.id) ?? []"
-                                        :can-show-reservations="canShowRelatedReservations"
-                                        :expanded="expandedConditionIds.has(condition.id)"
-                                        :busy="busyConditionIds.has(condition.id)"
-                                        :highlighted="highlightedConditionId === condition.id"
-                                        @update:expanded="(expanded) => setExpanded(condition.id, expanded)"
-                                        @toggle-enabled="toggleEnabled"
-                                        @edit="openEditDialog"
-                                        @archive="archiveCondition"
-                                        @unarchive="unarchiveCondition"
-                                        @delete="confirmDelete"
-                                        @click-reservation="openReservationDetail"
-                                        @reservation-deleted="handleReservationDeleted" />
+                                    <!-- シーズンアニメのルールは、放送シーズンのタグごとのフォルダに分けて表示する -->
+                                    <div v-for="folder in archiveFolders" :key="folder.tag" class="archive-folder">
+                                        <div v-ripple class="archive-folder__header" @click="toggleArchiveFolder(folder.tag)">
+                                            <Icon :icon="expandedArchiveTags.has(folder.tag) ? 'fluent:folder-open-20-regular' : 'fluent:folder-20-regular'"
+                                                width="20px" class="archive-folder__icon" />
+                                            {{ folder.tag }}
+                                            <span class="conditions-section__count">{{ folder.conditions.length }} 件</span>
+                                            <v-spacer />
+                                            <Icon icon="fluent:chevron-down-20-regular" width="20px" class="conditions-section__chevron"
+                                                :class="{ 'conditions-section__chevron--expanded': expandedArchiveTags.has(folder.tag) }" />
+                                        </div>
+                                        <v-expand-transition>
+                                            <div v-if="expandedArchiveTags.has(folder.tag)" class="archive-folder__list">
+                                                <ReservationConditionCard v-for="condition in folder.conditions" :key="condition.id"
+                                                    :condition="condition"
+                                                    :reservations="relatedReservations.get(condition.id) ?? []"
+                                                    :can-show-reservations="canShowRelatedReservations"
+                                                    :expanded="expandedConditionIds.has(condition.id)"
+                                                    :busy="busyConditionIds.has(condition.id)"
+                                                    :highlighted="highlightedConditionId === condition.id"
+                                                    @update:expanded="(expanded) => setExpanded(condition.id, expanded)"
+                                                    @toggle-enabled="toggleEnabled"
+                                                    @edit="openEditDialog"
+                                                    @archive="archiveCondition"
+                                                    @unarchive="unarchiveCondition"
+                                                    @delete="confirmDelete"
+                                                    @click-reservation="openReservationDetail"
+                                                    @reservation-deleted="handleReservationDeleted" />
+                                            </div>
+                                        </v-expand-transition>
+                                    </div>
                                 </div>
                             </v-expand-transition>
                         </section>
@@ -200,6 +231,10 @@ const busyConditionIds = ref<Set<number>>(new Set());
 const highlightedConditionId = ref<number | null>(null);
 // アーカイブしたルールの一覧を展開しているかどうか
 const isArchiveExpanded = ref(false);
+// 展開しているアーカイブ内のフォルダのタグ
+const expandedArchiveTags = ref<Set<string>>(new Set());
+// 無効なルールの一括アーカイブの処理中かどうか
+const isArchivingDisabled = ref(false);
 
 // 追加/編集ダイアログ
 const isEditDialogOpen = ref(false);
@@ -256,6 +291,41 @@ const visibleSections = computed(() => {
 
 // アーカイブしたルール
 const archivedConditions = computed(() => conditions.value.filter(condition => condition.is_archived));
+
+// シーズンアニメ以外のルールを入れるフォルダの名前
+const OTHER_ARCHIVE_TAG = 'その他のルール';
+
+// ルールがアーカイブ内のどのフォルダに入るかを取得する
+function getArchiveTag(condition: IReservationCondition): string {
+    return condition.seasonal_anime?.tag ?? OTHER_ARCHIVE_TAG;
+}
+
+// アーカイブしたルールを、放送シーズンのタグごとのフォルダにまとめる (新しいシーズンから順に並べ、その他は最後に置く)
+const archiveFolders = computed(() => {
+    const seasonOrder = { Winter: 0, Spring: 1, Summer: 2, Autumn: 3 };
+    const folders = new Map<string, { tag: string; order: number; conditions: IReservationCondition[] }>();
+    for (const condition of archivedConditions.value) {
+        const tag = getArchiveTag(condition);
+        const anime = condition.seasonal_anime;
+        const folder = folders.get(tag) ?? {
+            tag,
+            order: anime !== null ? anime.year * 4 + seasonOrder[anime.season] : -1,
+            conditions: [],
+        };
+        folder.conditions.push(condition);
+        folders.set(tag, folder);
+    }
+    return [...folders.values()].sort((a, b) => b.order - a.order);
+});
+
+// アーカイブ内のフォルダの展開状態を切り替える
+function toggleArchiveFolder(tag: string) {
+    const next = new Set(expandedArchiveTags.value);
+    if (next.delete(tag) === false) {
+        next.add(tag);
+    }
+    expandedArchiveTags.value = next;
+}
 
 // ルール一覧と録画予約一覧をまとめて取得する
 async function fetchAll() {
@@ -335,6 +405,22 @@ async function archiveCondition(condition: IReservationCondition) {
         replaceCondition(updated);
         Message.success('ルールをアーカイブしました。');
     });
+}
+
+// 無効なルールをすべてまとめてアーカイブする
+// 検索条件や録画設定は変わらず、いつでもアーカイブを解除できるため、確認ダイアログは表示しない
+async function archiveDisabledConditions() {
+    if (isArchivingDisabled.value) return;
+    isArchivingDisabled.value = true;
+    try {
+        const previousCount = archivedConditions.value.length;
+        const result = await ReservationConditions.archiveDisabledReservationConditions();
+        if (result === null) return;
+        conditions.value = result.reservation_conditions;
+        Message.success(`無効なルールを ${archivedConditions.value.length - previousCount} 件アーカイブしました。`);
+    } finally {
+        isArchivingDisabled.value = false;
+    }
 }
 
 // ルールのアーカイブを解除する (ルールは無効のまま)
@@ -422,6 +508,7 @@ async function focusConditionFromQuery() {
     setExpanded(conditionId, true);
     if (condition.is_archived) {
         isArchiveExpanded.value = true;
+        expandedArchiveTags.value = new Set([...expandedArchiveTags.value, getArchiveTag(condition)]);
     }
     await nextTick();
     document.getElementById(`reservation-condition-${conditionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -541,6 +628,13 @@ onUnmounted(() => { stopAutoRefresh(); });
         }
     }
 
+    &__header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px;
+    }
+
     // セクションタイトル (録画予約一覧の「週間カレンダー」と同じ見た目)
     &__section-title {
         font-size: 20px;
@@ -635,6 +729,35 @@ onUnmounted(() => { stopAutoRefresh(); });
         flex-direction: column;
         gap: 12px;
         padding-top: 6px;
+    }
+}
+
+// アーカイブ内のフォルダ
+.archive-folder {
+    border-radius: 8px;
+    border: 1px solid rgb(var(--v-theme-background-lighten-2));
+    overflow: hidden;
+
+    &__header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        font-size: 0.95rem;
+        font-weight: bold;
+        cursor: pointer;
+        user-select: none;
+    }
+
+    &__icon {
+        color: rgb(var(--v-theme-primary));
+    }
+
+    &__list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 4px 8px 8px;
     }
 }
 

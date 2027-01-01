@@ -26,6 +26,22 @@
                                 class="reservations-home-container__conditions-card-arrow" />
                         </v-card-text>
                     </v-card>
+                    <!-- シーズンアニメ一覧へのリンクカード -->
+                    <v-card v-if="isSeasonalAnimeAvailable" class="reservations-home-container__conditions-card mb-5" elevation="1"
+                        @click="$router.push('/reservations/anime-seasons')" style="cursor: pointer;">
+                        <v-card-text class="reservations-home-container__conditions-card-content">
+                            <Icon icon="fluent:calendar-star-20-regular" width="28px"
+                                class="reservations-home-container__conditions-card-icon" />
+                            <div class="reservations-home-container__conditions-card-text">
+                                <div class="reservations-home-container__conditions-card-title">シーズンアニメ</div>
+                                <div class="reservations-home-container__conditions-card-sub">
+                                    今期のアニメの一覧から、録画したい作品を選んでまとめて予約します。
+                                </div>
+                            </div>
+                            <Icon icon="fluent:chevron-right-20-regular" width="20px"
+                                class="reservations-home-container__conditions-card-arrow" />
+                        </v-card-text>
+                    </v-card>
 
                     <!-- 放送が近い録画予約セクション -->
                     <ReservationList
@@ -51,7 +67,7 @@
 </template>
 <script lang="ts" setup>
 
-import { onMounted, ref, onUnmounted } from 'vue';
+import { computed, onMounted, ref, onUnmounted } from 'vue';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
 import HeaderBar from '@/components/HeaderBar.vue';
@@ -59,7 +75,15 @@ import Navigation from '@/components/Navigation.vue';
 import ReservationList from '@/components/Reservations/ReservationList.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import Reservations, { IReservation } from '@/services/Reservations';
+import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import { dayjs } from '@/utils';
+
+const serverSettingsStore = useServerSettingsStore();
+
+// シーズンアニメの予約を利用できるかどうか (Mirakurun バックエンドでのみ利用できる)
+const isSeasonalAnimeAvailable = computed(() => {
+    return serverSettingsStore.is_loaded === true && serverSettingsStore.server_settings.general.backend === 'Mirakurun';
+});
 
 // 放送が近い録画予約のリスト
 const upcomingReservations = ref<IReservation[]>([]);
@@ -147,6 +171,7 @@ const stopAutoRefresh = () => {
 
 // 開始時に実行
 onMounted(() => {
+    serverSettingsStore.fetchServerSettingsOnce();
     startAutoRefresh();
 });
 

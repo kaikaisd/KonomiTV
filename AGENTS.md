@@ -90,7 +90,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `views/`: Vue ルートコンポーネント/ページ
     - `TV/`: テレビ視聴関連ページ
     - `Videos/`: 動画関連ページ
-    - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理。自動予約ルール一覧は有効/無効/アーカイブに分けて表示し、各ルールから追加された録画予約を録画予約一覧と同じ表示で展開できる）
+    - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理。自動予約ルール一覧は有効/無効/アーカイブに分けて表示し、アーカイブ内は放送シーズンのタグごとのフォルダにまとめる。無効なルールは「1クリックアーカイブ」でまとめてアーカイブできる。各ルールから追加された録画予約を録画予約一覧と同じ表示で展開できる）
+      - `AnimeSeasons.vue`: 放送シーズン (3 か月) ごとのアニメを画像・紹介文・声優とともに一覧表示し、選択した作品の自動予約ルールをまとめて作成するページ（Mirakurun バックエンド専用）
     - `Settings/`: アプリケーション設定ページ
       - `Notification.vue`: Telegram 通知設定ページ（Bot トークン・チャット ID・テンプレート・プレビュー UI）
       - `Server.vue`: サーバー設定ページ（録画ファイルのバックアップ先の設定は、管理者アカウントでログインしている場合のみ表示する。各バックアップ先の入力欄は `components/Settings/BackupTargetSettings.vue`）
@@ -118,6 +119,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
   - `services/`: サーバー API へのサービスクライアント
     - `Reservations.ts`: 録画予約 CRUD API クライアント（Mirakurun バックエンド向け）
     - `ReservationConditions.ts`: キーワード自動予約ルール CRUD API クライアント
+    - `AnimeSeasons.ts`: シーズンアニメの一覧・声優の取得と、自動予約ルールの一括作成 API クライアント
     - `player/`: KonomiTV の視聴画面で用いられるライブ/ビデオプレイヤーのロジック (重要)
       - `managers/`: PlayerController に紐づく様々な機能のロジックを提供し、各機能に責任を持つ PlayerManager 群
         - `TLVDataBroadcastingManager.ts`: BS4K/BS8K (MMT/TLV) の ARIB STD-B62 HTML5 データ放送を libaribhtml5 で表示する PlayerManager（`/data-broadcast/` スコープの VFS Service Worker を利用する）
@@ -148,7 +150,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `LiveStreamsRouter.py`: 放送中テレビ放送のライブストリーミング配信関連 API
     - `VideoStreamsRouter.py`: 録画番組のストリーミング配信関連 API
     - `ReservationsRouter.py`: 録画予約関連 API（EDCB 連携 + Mirakurun バックエンド向け CRUD）
-    - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）と、無効化したルールのアーカイブ・アーカイブ解除 API（EDCB / Mirakurun 共通。アーカイブ状態は `ReservationConditionArchive` に保持し、ルールを有効に戻すと自動で解除される）
+    - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）と、無効化したルールのアーカイブ・アーカイブ解除・無効なルールの一括アーカイブ API（EDCB / Mirakurun 共通。アーカイブ状態は `ReservationConditionArchive` に保持し、ルールを有効に戻すと自動で解除される）
+    - `AnimeSeasonsRouter.py`: シーズンアニメの一覧・声優の取得と、選択した作品からキーワード自動予約ルールをまとめて作成する API（Mirakurun バックエンド専用）
     - `RecordingPresetsRouter.py`: 録画設定プリセット一覧 API
     - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API（BML 向けの汎用プロキシと、BS4K/BS8K の ARIB HTML5 データ放送向けに許可ホスト・公開 IP のみへ中継する `/arib-html5/request` を含む）
     - `CapturesRouter.py`: キャプチャ画像管理 API
@@ -165,6 +168,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `MirakurunReservation.py`: Mirakurun バックエンドの録画予約を管理するモデル（チャンネル FK・番組情報・録画設定・ステータス管理。自動予約ルールから生成された予約は、コメントの `自動予約ルール ID:{id}` から `getRecordingRuleId()` で生成元のルールを判別する。部分一致では ID:1 と ID:12 を区別できないため、必ずこのメソッドか `filterByRecordingRule()` を使う）
     - `MirakurunRecordingRule.py`: キーワード自動予約ルールを管理するモデル（`ProgramSearchCondition` + `RecordSettings` を JSON で保存）
     - `ReservationConditionArchive.py`: 無効化したキーワード自動予約条件をアーカイブしたことを、録画バックエンドとルール ID の組ごとに保持するモデル（EDCB の自動予約条件には独自情報を保存できないため KonomiTV 側で保持する）
+    - `SeasonalAnimeRule.py`: シーズンアニメ一覧から作成した自動予約ルールと、その作品情報・放送シーズンの紐付けを管理するモデル（自動アーカイブした日時も保持し、ユーザーが有効に戻したルールを再びアーカイブしないようにする）
     - `Channel.py`: チャンネル情報を管理するモデル（放送局情報、チャンネル番号、ロゴ、ストリーム設定など）
     - `Program.py`: 放送番組情報を管理するモデル（番組メタデータ、EPG 番組情報、タイトル、番組詳細、ジャンルなど）
     - `RecordedProgram.py`: 録画済み番組のメタデータを管理するモデル（EPG 録画番組情報、録画開始/終了時刻など）
@@ -195,7 +199,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `LivePSIDataArchiver.py`: 放送波から PSI/SI データを抽出・アーカイブする機能の実装
   - `recording/`: Mirakurun バックエンド専用の録画エンジン実装
     - `MirakurunRecordingTask.py`: 録画予約スケジューラー・Mirakurun ストリーム受信・TS ファイル書き込み・Telegram 通知送信を管理するバックグラウンドタスク
-    - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）
+    - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）。シーズンアニメ一覧から作成されたルールは、シーズンが終了して番組表に一致する番組がなくなった時点で無効化し、アーカイブする
     - `TSRecordingProcessor.py`: 録画中の MPEG-TS を 1 パケットずつ検査し、ドロップ・エラー・スクランブルを集計して EDCB 互換の `.err` ファイルに書き出すクラス（録画予約で「録画しない」とした字幕・データ放送のストリームを取り除き、PMT を書き換える処理を含む）と、`.err` ファイルの読み取り関数
   - `backup/`: 録画ファイルのバックアップ・同期の実装
     - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード・Synology DSM / Apache mod_dav 向けの Content-Range による再開可能なアップロード対応 / Folder: マウントした共有フォルダ・外付けディスクへの再開可能なコピー (コピー先のフォルダ自体は作成しない) / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）と、バックアップ先ごとのアップロード速度の上限 (`BandwidthLimiter`)・既存ファイルのサイズ確認 (`getRemoteFileSize()`)
@@ -213,6 +217,8 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `edcb/`: EDCB 連携用の API クライアント実装
     - `JikkyoClient.py`: ニコニコ実況・NX-Jikkyo 連携用の API クライアント実装
     - `BangumiClient.py`: 連携ユーザーの Bangumi 收藏一覧を候補プールとして、ローカルの Series・録画番組を Bangumi の条目・エピソードへ照合するクライアント実装
+    - `AnimeSeason.py`: アニメの放送シーズン (3 か月) の期間とタグ (例: 2027年冬アニメ) を表すクラス
+    - `SeasonalAnimeClient.py`: Bangumi の公開 API から、放送シーズンごとのアニメの一覧と声優の情報を取得するクライアント実装（ログイン連携は不要。結果は 6 時間メモリ上にキャッシュする）
     - `TwitterGraphQLAPI.py`: Twitter API 連携用にリバースエンジニアリングして開発した API クライアント実装
     - `TwitterScrapeBrowser.py`: Twitter 連携で用いるヘッドレスブラウザのセットアップや低レベル操作を隠蔽するクラス
     - `BlueskyAPI.py`: Bluesky の AT Protocol API を扱うクライアント実装

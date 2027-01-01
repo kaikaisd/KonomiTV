@@ -103,6 +103,11 @@ const router = createRouter({
             component: () => import('@/views/Reservations/ReservationConditions.vue'),
         },
         {
+            path: '/reservations/anime-seasons',
+            name: 'Reservations Anime Seasons',
+            component: () => import('@/views/Reservations/AnimeSeasons.vue'),
+        },
+        {
             path: '/reservations/week',
             name: 'Reservations Week',
             component: () => import('@/views/Reservations/WeekKanban.vue'),
