@@ -32,7 +32,7 @@ EDCB を使わず、Mirakurun バックエンドのみで録画予約が行え�
 |------|------|
 | **キーワード検索** | 番組名・説明文へのキーワード一致（正規表現・大小文字区別・タイトルのみ検索に対応） |
 | **除外キーワード** | 指定キーワードを含む番組をルールから除外 |
-| **チャンネルタイプ絞り込み** | 地デジ / BS / CS / CATV / SKY / BS4K から対象タイプを選択 |
+| **チャンネルタイプ絞り込み** | 地デジ / BS / CS / CATV / SKY から対象タイプを選択 |
 | **ジャンル絞り込み** | ARIB 大分類ジャンルで対象番組を絞り込み（除外モードにも対応） |
 | **曜日・時間帯指定** | 対象曜日と時間帯の範囲でフィルタリング（除外モードにも対応） |
 | **放送種別フィルタ** | 無料放送のみ / 有料放送のみ / すべてから選択 |
@@ -204,13 +204,7 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 
 視聴中に他のページへ移動しても、画面右下の小さなプレイヤーで再生を続けられます。番組表や録画一覧を見ながら視聴し、いつでも元の視聴画面に戻れます。
 
-### 13. BS4K / BS8K（MMT/TLV）の直接再生
-
-- **ライブ視聴**: Mirakurun から受け取った MMT/TLV をそのままブラウザへ配信し、再エンコードせずに元の解像度で視聴可能
-- **録画再生**: 録画済みの MMT/TLV ファイル（`.mmts`）の番組情報の解析と再生に対応
-- **データ放送**: BS4K / BS8K の HTML5 データ放送の表示に対応
-
-### 14. Bangumi 連携
+### 13. Bangumi 連携
 
 [Bangumi](https://bgm.tv/) アカウントと連携し、録画番組の視聴状況を反映できます。
 
@@ -218,7 +212,7 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 - 録画番組と Bangumi の作品・話数は、連携したユーザーのコレクション（視聴中・視聴済み）をもとに自動で照合
 - 設定 → Bangumi 連携から、個人アクセストークンを使って連携。トークンは暗号化してサーバーに保存
 
-### 15. 録画番組の表示と管理
+### 14. 録画番組の表示と管理
 
 - **表示形式**: リスト / カード（画面幅に合わせる）/ カード（4 × 3）を切り替え可能
 - **週間カレンダー**: 録画番組を曜日ごとに並べて表示
@@ -226,12 +220,12 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 - **チャンネルを選んで再解析**: 1 つの TS ファイルに複数のチャンネルが含まれる場合に、どのチャンネルとして解析するかを選択可能
 - **トランスコード済みファイルへの差し替え**: 録画ファイルを同じ番組のトランスコード版に差し替えても、番組情報を保持
 
-### 16. 複数端末での利用
+### 15. 複数端末での利用
 
 - **視聴履歴のマージ**: 複数の端末で視聴しても、番組ごとに新しい方の再生位置を残す
 - **端末ペアリング**: 文字入力が難しい端末を、別の端末でコードを入力して KonomiTV アカウントに連携するための承認ページ（`/pair/`）と API を追加
 
-### 17. ログの自動整理
+### 16. ログの自動整理
 
 - サーバーログとアクセスログを日ごとに分割し、古いログを gzip で圧縮
 - 保持期間を過ぎたログを自動で削除（サーバーログ 30 日 / アクセスログ・エンコーダーログ 7 日）
@@ -293,7 +287,6 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | GET | `/api/videos` | 録画番組一覧取得（チャンネル・ジャンル・録画状態・シリーズでの絞り込みと、1 ページの件数の指定を追加） |
 | GET | `/api/videos/{video_id}/recording-errors` | 録画時のドロップの詳細取得 |
 | GET | `/api/videos/{video_id}/available-channels` | 再解析で選択できるチャンネル一覧取得 |
-| GET | `/api/streams/video/{video_id}/raw-mmts/mpegts` | 録画済み MMT/TLV ファイルの直接配信 |
 | GET | `/api/settings/client/watched-history` | 視聴履歴取得 |
 | PUT | `/api/settings/client/watched-history` | 視聴履歴更新（番組ごとにマージ） |
 
@@ -353,7 +346,6 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | `server/app/backup/` | **[新規]** 録画ファイルの自動バックアップ |
 | `server/app/streams/RecordingPlaybackTracker.py` | **[新規]** 追っかけ再生の再生可能範囲の管理 |
 | `server/app/metadata/CMAnalyzer.py` | **[新規]** join_logo_scp による CM 区間解析 |
-| `server/app/metadata/MMTSInfoAnalyzer.py` | **[新規]** MMT/TLV 録画ファイルの番組情報解析 |
 | `server/app/utils/BangumiClient.py` | **[新規]** Bangumi 連携クライアント |
 | `server/app/models/DeviceAuth.py` | **[新規]** 端末ペアリングのモデル |
 | `server/app/utils/LogRotation.py` | **[新規]** ログの日次分割・圧縮・削除 |
@@ -385,7 +377,6 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | `client/src/components/Watch/MiniPlayer.vue` | **[新規]** ミニプレイヤーの操作 UI |
 | `client/src/components/Watch/ChasePlaybackBar.vue` | **[新規]** ライブ視聴画面の追っかけ再生シークバー |
 | `client/src/services/player/managers/RecordedCMSkipManager.ts` | **[新規]** CM 自動スキップ |
-| `client/src/services/player/managers/TLVDataBroadcastingManager.ts` | **[新規]** BS4K / BS8K のデータ放送表示 |
 | `client/src/views/Videos/Recording.vue` | **[新規]** 追っかけ再生できる録画中番組の一覧ページ |
 | `client/src/views/Videos/WeekKanban.vue` | **[新規]** 録画番組の週間カレンダー |
 | `client/src/views/Series/OnAir.vue` | **[新規]** 放送中シリーズ一覧ページ |
