@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from datetime import timedelta
 from typing import Any, ClassVar, cast
 
@@ -18,7 +19,8 @@ from app.utils.TSInformation import TSInformation
 class SeasonalAnimeClient:
     """
     Bangumi の公開 API から、放送シーズンごとのアニメの一覧と声優の情報を取得する。
-    作品情報は匿名でも閲覧できるため、Bangumi アカウントとの連携は必要としない。
+    Bangumi には PV の情報がないため、PV だけは AniList の公開 API から取得する。
+    どちらも匿名で閲覧できるため、アカウントとの連携は必要としない。
     """
 
     # 1 回のリクエストで取得する作品数
@@ -30,9 +32,28 @@ class SeasonalAnimeClient:
     # Bangumi API の応答を待つ時間 (秒)
     TIMEOUT_SECONDS: ClassVar[float] = 15.0
 
+    # AniList の API の URL と、シーズンの作品を PV の情報とともに取得する GraphQL クエリ
+    ANILIST_API_URL: ClassVar[str] = 'https://graphql.anilist.co'
+    ANILIST_QUERY: ClassVar[str] = '''
+        query ($page: Int, $start: FuzzyDateInt, $end: FuzzyDateInt) {
+            Page(page: $page, perPage: 50) {
+                pageInfo { hasNextPage }
+                media(type: ANIME, format_in: [TV, TV_SHORT, ONA], startDate_greater: $start, startDate_lesser: $end, sort: ID) {
+                    title { native }
+                    trailer { id site }
+                }
+            }
+        }
+    '''
+    # AniList から取得するページ数の上限 (リクエスト数の制限が厳しいため、無制限に取得しない)
+    ANILIST_MAX_PAGES: ClassVar[int] = 6
+    # YouTube の動画 ID の形式 (クライアントで埋め込み URL に使うため、想定外の文字列は受け付けない)
+    YOUTUBE_VIDEO_ID_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r'[A-Za-z0-9_-]{11}')
+
     # 取得済みの情報のキャッシュ (値は取得した時刻とのタプル)
     _season_cache: ClassVar[dict[AnimeSeason, tuple[float, list[schemas.SeasonalAnime]]]] = {}
     _cast_cache: ClassVar[dict[int, tuple[float, list[schemas.SeasonalAnimeCast]]]] = {}
+    _trailer_cache: ClassVar[dict[AnimeSeason, tuple[float, list[schemas.SeasonalAnimeTrailer]]]] = {}
     # 一覧の表示時に声優の情報をまとめて要求されても、Bangumi に過度な負荷を掛けないよう同時接続数を制限する
     _semaphore: ClassVar[asyncio.Semaphore] = asyncio.Semaphore(4)
 
@@ -225,3 +246,119 @@ class SeasonalAnimeClient:
         ]
         cls._cast_cache[bangumi_subject_id] = (time.monotonic(), casts)
         return casts
+
+    @classmethod
+    def _normalizeTitle(cls, title: str) -> str:
+        """
+        作品名を、サービスごとの表記の違いを無視して比較できる形に変換する。
+
+        Args:
+            title (str): 作品名
+
+        Returns:
+            str: 空白や記号を取り除き、英数字の表記を揃えた作品名
+        """
+
+        return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', title)).casefold()
+
+    @classmethod
+    def _matchTrailers(
+        cls,
+        animes: list[schemas.SeasonalAnime],
+        media_list: list[dict[str, Any]],
+    ) -> list[schemas.SeasonalAnimeTrailer]:
+        """
+        Bangumi の作品と AniList の作品を作品名で照合し、作品ごとの PV を取得する。
+
+        Args:
+            animes (list[schemas.SeasonalAnime]): Bangumi から取得した作品
+            media_list (list[dict[str, Any]]): AniList から取得した、同じシーズンの作品
+
+        Returns:
+            list[schemas.SeasonalAnimeTrailer]: PV が見つかった作品の一覧
+        """
+
+        # まず作品名全体で照合し、一致しなければ「第2期」や副題などを除いたキーワードで照合する
+        ## どちらも同じシーズンの作品だけを比較するため、キーワードが一致しても別の期と取り違えることはほとんどない
+        media_by_title: dict[str, list[dict[str, Any]]] = {}
+        media_by_keyword: dict[str, list[dict[str, Any]]] = {}
+        for media in media_list:
+            title = str((media.get('title') or {}).get('native') or '')
+            if title == '':
+                continue
+            media_by_title.setdefault(cls._normalizeTitle(title), []).append(media)
+            media_by_keyword.setdefault(cls._normalizeTitle(cls.buildKeyword(title)), []).append(media)
+        keywords = [cls._normalizeTitle(anime.keyword) for anime in animes]
+
+        trailers: list[schemas.SeasonalAnimeTrailer] = []
+        for anime, keyword in zip(animes, keywords):
+            # 記号だけの作品名は正規化すると空になり、無関係な作品と一致してしまうため照合しない
+            matches = media_by_title.get(cls._normalizeTitle(anime.title) or ' ', [])
+            # キーワードが同じ作品が複数ある場合は、どの作品の PV か判断できないため採用しない
+            if len(matches) == 0 and keyword != '' and keywords.count(keyword) == 1:
+                matches = media_by_keyword.get(keyword, [])
+            if len(matches) != 1:
+                continue
+            trailer = matches[0].get('trailer') or {}
+            video_id = str(trailer.get('id') or '')
+            if trailer.get('site') == 'youtube' and cls.YOUTUBE_VIDEO_ID_PATTERN.fullmatch(video_id) is not None:
+                trailers.append(schemas.SeasonalAnimeTrailer(
+                    bangumi_subject_id = anime.bangumi_subject_id,
+                    youtube_video_id = video_id,
+                ))
+        return trailers
+
+    @classmethod
+    async def fetchTrailers(cls, season: AnimeSeason) -> list[schemas.SeasonalAnimeTrailer]:
+        """
+        指定した放送シーズンに始まるテレビアニメの PV の一覧を取得する。
+
+        Args:
+            season (AnimeSeason): 放送シーズン
+
+        Returns:
+            list[schemas.SeasonalAnimeTrailer]: PV が見つかった作品の一覧
+
+        Raises:
+            httpx.HTTPError: Bangumi か AniList から取得できず、以前に取得した情報もない場合
+        """
+
+        cached = cls._trailer_cache.get(season)
+        if cached is not None and time.monotonic() - cached[0] < cls.CACHE_TTL_SECONDS:
+            return cached[1]
+
+        try:
+            animes = await cls.fetchSeason(season)
+            media_list: list[dict[str, Any]] = []
+            async with HTTPX_CLIENT() as httpx_client:
+                for page in range(1, cls.ANILIST_MAX_PAGES + 1):
+                    response = await httpx_client.post(
+                        url = cls.ANILIST_API_URL,
+                        json = {
+                            'query': cls.ANILIST_QUERY,
+                            'variables': {
+                                'page': page,
+                                # 放送開始日の登録はサービスごとに数日ずれることがあるため、Bangumi より広い範囲を取得する
+                                'start': int((season.start_date - timedelta(days=season.EARLY_START_DAYS * 2)).strftime('%Y%m%d')),
+                                'end': int((season.end_date + timedelta(days=1)).strftime('%Y%m%d')),
+                            },
+                        },
+                        timeout = cls.TIMEOUT_SECONDS,
+                    )
+                    response.raise_for_status()
+                    page_data = response.json()['data']['Page']
+                    media_list.extend(page_data['media'])
+                    if page_data['pageInfo']['hasNextPage'] is not True:
+                        break
+        # 想定した構造ではない応答も、接続エラーと同じく取得の失敗として扱う
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as ex:
+            logging.warning(f'[SeasonalAnimeClient][fetchTrailers] Failed to fetch trailers. [season: {season}]', exc_info=ex)
+            if cached is not None:
+                return cached[1]
+            if isinstance(ex, httpx.HTTPError):
+                raise
+            raise httpx.DecodingError('Invalid response from AniList') from ex
+
+        trailers = cls._matchTrailers(animes, media_list)
+        cls._trailer_cache[season] = (time.monotonic(), trailers)
+        return trailers

@@ -820,6 +820,16 @@ async def UpdateReservationConditionAPI(
             logging.info(f'[ReservationConditionsRouter][UpdateReservationConditionAPI] '
                          f'Cancelled {cancelled_count} pending reservation(s) for rule {rule.id} before re-matching.')
 
+        # ユーザーがチャンネルを変更した場合は、その選択を優先し、録画するチャンネルの自動選択を取りやめる
+        ## チャンネルの並び順は保証されないため、順序を無視して比較する
+        old_service_ranges = rule.getProgramSearchCondition().service_ranges or []
+        new_service_ranges = reserve_condition_update_request.program_search_condition.service_ranges or []
+        if (
+            {(service.network_id, service.service_id) for service in old_service_ranges} !=
+            {(service.network_id, service.service_id) for service in new_service_ranges}
+        ):
+            await SeasonalAnimeRule.filter(recording_rule_id=rule.id).update(is_channel_selection_pending=False)
+
         # ルールの条件と録画設定を更新する
         rule.setProgramSearchCondition(reserve_condition_update_request.program_search_condition)
         rule.setRecordSettings(reserve_condition_update_request.record_settings)

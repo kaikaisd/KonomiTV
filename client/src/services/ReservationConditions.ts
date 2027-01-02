@@ -30,6 +30,8 @@ export interface IReservationConditionSeasonalAnime {
     season: AnimeSeasonName;
     // アーカイブの分類に使うタグ (例: 2027年冬アニメ)
     tag: string;
+    // 番組表に最初の放送が載るのを待って、録画するチャンネルを自動で決めるかどうか (決定後は false になる)
+    is_channel_selection_pending: boolean;
 }
 
 /**

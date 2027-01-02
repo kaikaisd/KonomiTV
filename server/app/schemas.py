@@ -614,7 +614,7 @@ class ReservationConditionUpdateRequest(BaseModel):
 class SeasonalAnimeRulesRegisterRequest(BaseModel):
     # 予約する作品
     animes: Annotated[list[SeasonalAnimeRuleRegisterItem], Field(min_length=1)]
-    # 検索対象を絞り込むチャンネル範囲のリスト (全作品に共通) / None の場合は全てのチャンネルが対象
+    # 録画するチャンネルの候補のリスト (全作品に共通) / None の場合は全てのチャンネルが候補
     service_ranges: list[ProgramSearchConditionService] | None = None
     # 録画設定 (全作品に共通)
     record_settings: RecordSettings
@@ -626,6 +626,18 @@ class SeasonalAnimeRuleRegisterItem(BaseModel):
     # 検索キーワード
     ## 空のキーワードはすべてのアニメに一致してしまうため許可しない
     keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    # 録画する放送種別
+    ## All 以外の場合は、その放送種別 (Auto は地上波・BS・CS など) の中で最初に放送されるチャンネルだけを録画する
+    channel_type: Literal['Auto', 'GR', 'BS', 'CS', 'All'] = 'Auto'
+
+# シーズンアニメの最初の放送を番組表から検索するリクエスト
+class SeasonalAnimeBroadcastsSearchRequest(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    # 検索キーワード
+    keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    # 録画するチャンネルの候補のリスト / None の場合は全てのチャンネルが候補
+    service_ranges: list[ProgramSearchConditionService] | None = None
 
 # ***** ユーザー *****
 
@@ -769,6 +781,8 @@ class ReservationConditionSeasonalAnime(BaseModel):
     season: Literal['Winter', 'Spring', 'Summer', 'Autumn']
     # アーカイブの分類に使うタグ (例: 2027年冬アニメ)
     tag: str
+    # 番組表に最初の放送が載るのを待って、録画するチャンネルを自動で決めるかどうか (決定後は False になる)
+    is_channel_selection_pending: bool
 
 # キーワード自動予約条件のリスト
 class ReservationConditions(BaseModel):
@@ -815,6 +829,32 @@ class SeasonalAnimeCasts(BaseModel):
 class SeasonalAnimeCast(BaseModel):
     character_name: str
     voice_actor_names: list[str]
+
+# シーズンアニメの PV の一覧
+class SeasonalAnimeTrailers(BaseModel):
+    # PV が見つかった作品だけを含む
+    trailers: list[SeasonalAnimeTrailer]
+
+# シーズンアニメの PV
+class SeasonalAnimeTrailer(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    # YouTube の動画 ID
+    youtube_video_id: str
+
+# シーズンアニメの、現在の番組表に載っている最初の放送の一覧
+class SeasonalAnimeBroadcasts(BaseModel):
+    # 放送種別ごとの最初の放送 (最も早いものから順に並び、先頭が自動選択で録画されるチャンネルになる)
+    broadcasts: list[SeasonalAnimeBroadcast]
+
+# シーズンアニメの最初の放送
+class SeasonalAnimeBroadcast(BaseModel):
+    channel_type: Literal['GR', 'BS', 'CS', 'CATV', 'SKY', 'BS4K']
+    channel_name: str
+    program_title: str
+    start_time: datetime
+    # 第 1 話の放送かどうか
+    is_first_episode: bool
 
 # 番組検索条件
 class ProgramSearchCondition(BaseModel):

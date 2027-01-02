@@ -1,5 +1,6 @@
 
 import asyncio
+from datetime import date
 from typing import Annotated, Literal
 
 import httpx
@@ -8,6 +9,7 @@ from tortoise.transactions import in_transaction
 
 from app import logging, schemas
 from app.config import Config
+from app.models.Channel import Channel
 from app.models.MirakurunRecordingRule import MirakurunRecordingRule
 from app.models.SeasonalAnimeRule import SeasonalAnimeRule
 from app.recording.MirakurunRuleMatchTask import MirakurunRuleMatchTask
@@ -104,6 +106,91 @@ async def GetSeasonalAnimes(season: AnimeSeason) -> schemas.SeasonalAnimes:
     )
 
 
+def CreateProgramSearchCondition(
+    keyword: str,
+    service_ranges: list[schemas.ProgramSearchConditionService] | None,
+) -> schemas.ProgramSearchCondition:
+    """
+    シーズンアニメの放送に一致する番組検索条件を作成する。
+
+    Args:
+        keyword (str): 検索キーワード
+        service_ranges (list[schemas.ProgramSearchConditionService] | None): 対象のチャンネル (None の場合は全チャンネル)
+
+    Returns:
+        schemas.ProgramSearchCondition: 番組検索条件
+    """
+
+    return schemas.ProgramSearchCondition(
+        keyword = keyword,
+        # 番組概要まで検索すると、出演者や主題歌の紹介などで作品名に触れただけの番組にも一致してしまう
+        is_title_only = True,
+        # 同じ理由で、ジャンルもアニメに限定する (中分類の空文字列はすべての中分類に一致する)
+        genre_ranges = [{'major': 'アニメ・特撮', 'middle': ''}],
+        service_ranges = service_ranges,
+    )
+
+
+async def GetCandidateServiceRanges(
+    channel_type: Literal['Auto', 'GR', 'BS', 'CS'],
+    service_ranges: list[schemas.ProgramSearchConditionService] | None,
+) -> list[schemas.ProgramSearchConditionService]:
+    """
+    録画するチャンネルを自動で決める際の、候補のチャンネルを取得する。
+
+    Args:
+        channel_type (Literal['Auto', 'GR', 'BS', 'CS']): 放送種別 (Auto の場合は BS4K 以外のすべて)
+        service_ranges (list[schemas.ProgramSearchConditionService] | None): ユーザーが絞り込んだチャンネル (None の場合は全チャンネル)
+
+    Returns:
+        list[schemas.ProgramSearchConditionService]: 候補のチャンネル
+
+    Raises:
+        HTTPException: 候補のチャンネルが 1 つもない場合
+    """
+
+    # BS4K は同じ番組が BS でも放送されることが多く、録画形式も異なるため、自動では選ばない
+    channel_types = ['GR', 'BS', 'CS', 'CATV', 'SKY'] if channel_type == 'Auto' else [channel_type]
+    allowed_services = (
+        {(service.network_id, service.service_id) for service in service_ranges}
+        if service_ranges is not None else None
+    )
+    candidates = [
+        schemas.ProgramSearchConditionService(
+            network_id = channel.network_id,
+            transport_stream_id = channel.transport_stream_id or 0,
+            service_id = channel.service_id,
+        )
+        for channel in await Channel.filter(type__in=channel_types, is_watchable=True, is_radiochannel=False)
+        if allowed_services is None or (channel.network_id, channel.service_id) in allowed_services
+    ]
+
+    # 空のリストは「全チャンネル」として扱われ、意図しないチャンネルまで録画してしまうためエラーにする
+    if len(candidates) == 0:
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'No channels are available for the specified channel type',
+        )
+    return candidates
+
+
+def ParseAirDate(air_date: str | None) -> date | None:
+    """
+    Bangumi に登録されている放送開始日を変換する。
+
+    Args:
+        air_date (str | None): 放送開始日 (YYYY-MM-DD)
+
+    Returns:
+        date | None: 放送開始日 (未定の場合や、日付として解釈できない場合は None)
+    """
+
+    try:
+        return date.fromisoformat(air_date) if air_date is not None else None
+    except ValueError:
+        return None
+
+
 @router.get(
     '/subjects/{bangumi_subject_id}/casts',
     summary = 'シーズンアニメ声優一覧 API',
@@ -142,6 +229,74 @@ async def SeasonalAnimesAPI(
     return await GetSeasonalAnimes(season)
 
 
+@router.get(
+    '/{year}/{season}/trailers',
+    summary = 'シーズンアニメ PV 一覧 API',
+    response_description = 'PV が見つかった作品と、YouTube の動画 ID のリスト。',
+    response_model = schemas.SeasonalAnimeTrailers,
+)
+async def SeasonalAnimeTrailersAPI(
+    season: Annotated[AnimeSeason, Depends(GetAnimeSeason)],
+):
+    """
+    指定された放送シーズン (3 か月) に始まるテレビアニメの PV の一覧を AniList から取得する。
+    """
+
+    try:
+        return schemas.SeasonalAnimeTrailers(trailers=await SeasonalAnimeClient.fetchTrailers(season))
+    except httpx.HTTPError as ex:
+        raise HTTPException(
+            status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail = 'Failed to fetch trailers from AniList',
+        ) from ex
+
+
+@router.post(
+    '/{year}/{season}/broadcasts',
+    summary = 'シーズンアニメ初回放送検索 API',
+    response_description = '放送種別ごとの最初の放送のリスト。',
+    response_model = schemas.SeasonalAnimeBroadcasts,
+)
+async def SeasonalAnimeBroadcastsAPI(
+    season: Annotated[AnimeSeason, Depends(GetAnimeSeason)],
+    search_request: Annotated[schemas.SeasonalAnimeBroadcastsSearchRequest, Body(description='検索するシーズンアニメ。')],
+):
+    """
+    指定された作品が最初に放送されるチャンネルと時刻を、現在の番組表から地上波・BS・CS などの放送種別ごとに検索する。
+    """
+
+    anime = next((
+        anime for anime in await FetchSeasonalAnimes(season)
+        if anime.bangumi_subject_id == search_request.bangumi_subject_id
+    ), None)
+    if anime is None:
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'Specified anime was not found in the season',
+        )
+
+    # ルールの作成後に録画するチャンネルを決める処理と同じ方法で検索し、表示と実際の録画が食い違わないようにする
+    broadcasts = await MirakurunRuleMatchTask.findFirstBroadcasts(
+        CreateProgramSearchCondition(
+            search_request.keyword,
+            await GetCandidateServiceRanges('Auto', search_request.service_ranges),
+        ),
+        ParseAirDate(anime.air_date),
+    )
+
+    # 放送の早い順に並んでいるため、放送種別ごとに最初に現れたものだけを残す
+    first_broadcasts: dict[str, schemas.SeasonalAnimeBroadcast] = {}
+    for broadcast in broadcasts:
+        first_broadcasts.setdefault(broadcast.channel.type, schemas.SeasonalAnimeBroadcast(
+            channel_type = broadcast.channel.type,
+            channel_name = broadcast.channel.name,
+            program_title = broadcast.program_title,
+            start_time = broadcast.start_time,
+            is_first_episode = broadcast.is_first_episode,
+        ))
+    return schemas.SeasonalAnimeBroadcasts(broadcasts=list(first_broadcasts.values()))
+
+
 @router.post(
     '/{year}/{season}/rules',
     summary = 'シーズンアニメ一括予約 API',
@@ -155,6 +310,7 @@ async def SeasonalAnimeRulesRegisterAPI(
 ):
     """
     選択されたシーズンアニメごとに、キーワード自動予約条件を作成する。<br>
+    放送種別が All 以外の場合は、その中で最初に放送されるチャンネルだけを録画する。番組表にまだ放送が載っていない作品は、載った時点でチャンネルを決める。<br>
     既に作成済みの作品は無視する。作成した条件は、シーズンの終了後に自動で無効化・アーカイブされる。
     """
 
@@ -185,13 +341,10 @@ async def SeasonalAnimeRulesRegisterAPI(
                 continue
             registered_ids.add(item.bangumi_subject_id)
             rule = MirakurunRecordingRule()
-            rule.setProgramSearchCondition(schemas.ProgramSearchCondition(
-                keyword = item.keyword,
-                # 番組概要まで検索すると、出演者や主題歌の紹介などで作品名に触れただけの番組にも一致してしまう
-                is_title_only = True,
-                # 同じ理由で、ジャンルもアニメに限定する (中分類の空文字列はすべての中分類に一致する)
-                genre_ranges = [{'major': 'アニメ・特撮', 'middle': ''}],
-                service_ranges = register_request.service_ranges,
+            rule.setProgramSearchCondition(CreateProgramSearchCondition(
+                item.keyword,
+                register_request.service_ranges if item.channel_type == 'All' else
+                await GetCandidateServiceRanges(item.channel_type, register_request.service_ranges),
             ))
             rule.setRecordSettings(register_request.record_settings)
             await rule.save()
@@ -202,6 +355,8 @@ async def SeasonalAnimeRulesRegisterAPI(
                 image_url = animes[item.bangumi_subject_id].image_url,
                 season_year = season.year,
                 season = season.season,
+                air_date = ParseAirDate(animes[item.bangumi_subject_id].air_date),
+                is_channel_selection_pending = item.channel_type != 'All',
             )
             created_count += 1
 
