@@ -6,8 +6,11 @@
     }" @click="selectable && emit('update:selected', !selected)">
         <div class="anime-card__thumbnail">
             <!-- 画像の配信元が参照元のサイトによって表示を拒否することがあるため、リファラーは送らない -->
-            <img v-if="anime.image_url && !isImageFailed" loading="lazy" decoding="async" referrerpolicy="no-referrer"
-                :src="anime.image_url" :alt="anime.title" @error="isImageFailed = true">
+            <button v-if="anime.image_url && !isImageFailed" type="button" class="anime-card__thumbnail-button"
+                :aria-label="`${anime.title} の画像を拡大`" @click.stop="emit('preview-image')">
+                <img loading="lazy" decoding="async" referrerpolicy="no-referrer"
+                    :src="anime.image_url" :alt="anime.title" @error="isImageFailed = true">
+            </button>
             <Icon v-else icon="fluent:image-off-20-regular" width="36px" />
         </div>
         <div class="anime-card__content">
@@ -28,6 +31,18 @@
                     <Icon icon="fluent:checkmark-circle-16-filled" width="16px" />
                     予約済み (ルール #{{ anime.reservation_condition_id }})
                 </router-link>
+            </div>
+            <div v-if="trailerStatus !== 'Loading'" class="anime-card__trailer">
+                <button v-if="trailerStatus === 'Available'" type="button" class="anime-card__link" @click.stop="emit('preview-trailer')">
+                    <Icon icon="fluent:play-circle-20-regular" width="17px" />
+                    PV を見る
+                </button>
+                <!-- PV が見つからない作品は、YouTube で探せるようにする -->
+                <a v-else class="anime-card__link" target="_blank" rel="noopener noreferrer" @click.stop
+                    :href="`https://www.youtube.com/results?search_query=${encodeURIComponent(`${anime.title} PV`)}`">
+                    <Icon icon="fluent:open-20-regular" width="17px" />
+                    YouTube で PV を検索
+                </a>
             </div>
             <div class="anime-card__casts">
                 <span class="anime-card__label">CV</span>
@@ -72,11 +87,15 @@ const props = defineProps<{
     selected: boolean;
     // 予約対象として選択できるかどうか (予約済みの作品や、終了したシーズンの作品は選択できない)
     selectable: boolean;
+    // PV の有無 (PV の一覧を取得している間は Loading)
+    trailerStatus: 'Loading' | 'Available' | 'Unavailable';
 }>();
 
 // Emits
 const emit = defineEmits<{
     (e: 'update:selected', selected: boolean): void;
+    (e: 'preview-image'): void;
+    (e: 'preview-trailer'): void;
 }>();
 
 const casts = ref<ISeasonalAnimeCast[]>([]);
@@ -157,6 +176,12 @@ function onIntersect(isIntersecting: boolean) {
         }
     }
 
+    &__thumbnail-button {
+        width: 100%;
+        height: 100%;
+        cursor: zoom-in;
+    }
+
     &__content {
         flex: 1;
         min-width: 0;
@@ -200,6 +225,10 @@ function onIntersect(isIntersecting: boolean) {
         text-decoration: none;
     }
 
+    &__trailer {
+        margin-top: 4px;
+    }
+
     &__casts {
         margin-top: 6px;
     }
@@ -236,7 +265,12 @@ function onIntersect(isIntersecting: boolean) {
     &__link {
         color: rgb(var(--v-theme-primary));
         font-size: 0.82rem;
+        text-decoration: none;
         cursor: pointer;
+
+        svg {
+            vertical-align: -3px;
+        }
     }
 }
 

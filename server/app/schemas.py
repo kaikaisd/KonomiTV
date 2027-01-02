@@ -830,6 +830,18 @@ class SeasonalAnimeCast(BaseModel):
     character_name: str
     voice_actor_names: list[str]
 
+# シーズンアニメの PV の一覧
+class SeasonalAnimeTrailers(BaseModel):
+    # PV が見つかった作品だけを含む
+    trailers: list[SeasonalAnimeTrailer]
+
+# シーズンアニメの PV
+class SeasonalAnimeTrailer(BaseModel):
+    # Bangumi の条目 ID
+    bangumi_subject_id: int
+    # YouTube の動画 ID
+    youtube_video_id: str
+
 # シーズンアニメの、現在の番組表に載っている最初の放送の一覧
 class SeasonalAnimeBroadcasts(BaseModel):
     # 放送種別ごとの最初の放送 (最も早いものから順に並び、先頭が自動選択で録画されるチャンネルになる)

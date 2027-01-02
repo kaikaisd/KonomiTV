@@ -28,7 +28,7 @@
                             color="primary" variant="outlined" density="compact" hide-details clearable />
                     </div>
                     <div class="anime-seasons__description">
-                        録画したい作品を選ぶと、作品ごとに自動予約ルールを作成します。作品情報は Bangumi (bgm.tv) から取得しています。
+                        録画したい作品を選ぶと、作品ごとに自動予約ルールを作成します。作品情報は Bangumi (bgm.tv) から、PV は AniList (anilist.co) から取得しています。
                     </div>
 
                     <div v-if="isLoading" class="anime-seasons__message">
@@ -56,6 +56,8 @@
                                     :anime="anime"
                                     :selected="selectedIds.has(anime.bangumi_subject_id)"
                                     :selectable="!seasonalAnimes.is_ended && anime.reservation_condition_id === null"
+                                    :trailer-status="getTrailerStatus(anime)"
+                                    @preview-image="imagePreviewAnime = anime" @preview-trailer="openTrailer(anime)"
                                     @update:selected="(selected) => setSelected(anime.bangumi_subject_id, selected)" />
                             </div>
                         </section>
@@ -73,6 +75,8 @@
         </main>
         <SeasonalAnimeBookingDialog v-model="isBookingDialogOpen" :year="current.year" :season="current.season"
             :tag="seasonLabel" :animes="selectedAnimes" @saved="onSaved" />
+        <SeasonalAnimeImageDialog :anime="imagePreviewAnime" @close="imagePreviewAnime = null" />
+        <SeasonalAnimeTrailerDialog :trailer="previewTrailer" @close="previewTrailer = null" />
     </div>
 </template>
 <script lang="ts" setup>
@@ -85,9 +89,11 @@ import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
 import SeasonalAnimeBookingDialog from '@/components/Reservations/SeasonalAnimeBookingDialog.vue';
 import SeasonalAnimeCard from '@/components/Reservations/SeasonalAnimeCard.vue';
+import SeasonalAnimeImageDialog from '@/components/Reservations/SeasonalAnimeImageDialog.vue';
+import SeasonalAnimeTrailerDialog from '@/components/Reservations/SeasonalAnimeTrailerDialog.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import Message from '@/message';
-import AnimeSeasons, { type AnimeSeasonName, type ISeasonalAnimes } from '@/services/AnimeSeasons';
+import AnimeSeasons, { type AnimeSeasonName, type ISeasonalAnime, type ISeasonalAnimes } from '@/services/AnimeSeasons';
 import { dayjs } from '@/utils';
 
 // 放送シーズン (年始から順に並べる)
@@ -106,6 +112,12 @@ const isLoading = ref(true);
 const searchQuery = ref<string | null>('');
 const selectedIds = ref<Set<number>>(new Set());
 const isBookingDialogOpen = ref(false);
+
+// 作品ごとの PV の YouTube 動画 ID (取得中は null)
+const trailers = ref<Map<number, string> | null>(null);
+// 画像を拡大表示している作品と、再生中の PV (表示していない場合は null)
+const imagePreviewAnime = ref<ISeasonalAnime | null>(null);
+const previewTrailer = ref<{ title: string; youtubeVideoId: string } | null>(null);
 
 // 表示中のシーズン
 // 再読み込みしたりルールの画面から戻ったりしても同じシーズンを表示できるよう、URL のクエリで管理する
@@ -166,11 +178,37 @@ function moveSeason(offset: number) {
 async function fetchSeasonalAnimes() {
     const target = current.value;
     isLoading.value = true;
+    trailers.value = null;
     const result = await AnimeSeasons.fetchSeasonalAnimes(target.year, target.season);
     // 取得中に別のシーズンへ移動していた場合は、古い結果を表示しない
     if (target.year !== current.value.year || target.season !== current.value.season) return;
     seasonalAnimes.value = result;
     isLoading.value = false;
+    // PV の照合にはサーバー側でも一覧が必要なため、一覧がキャッシュされた後に取得する
+    if (result !== null) {
+        fetchTrailers();
+    }
+}
+
+// 表示中のシーズンの PV を取得する (一覧の表示を待たせないよう、一覧とは別に取得する)
+async function fetchTrailers() {
+    const target = current.value;
+    const result = await AnimeSeasons.fetchTrailers(target.year, target.season);
+    if (target.year !== current.value.year || target.season !== current.value.season) return;
+    // 取得できなかった場合は、すべての作品で PV が見つからなかったものとして扱う
+    trailers.value = new Map((result ?? []).map(trailer => [trailer.bangumi_subject_id, trailer.youtube_video_id]));
+}
+
+function getTrailerStatus(anime: ISeasonalAnime): 'Loading' | 'Available' | 'Unavailable' {
+    if (trailers.value === null) return 'Loading';
+    return trailers.value.has(anime.bangumi_subject_id) ? 'Available' : 'Unavailable';
+}
+
+function openTrailer(anime: ISeasonalAnime) {
+    const youtubeVideoId = trailers.value?.get(anime.bangumi_subject_id);
+    if (youtubeVideoId !== undefined) {
+        previewTrailer.value = { title: anime.title, youtubeVideoId };
+    }
 }
 
 // 自動予約ルールの作成後に、予約状況を反映する

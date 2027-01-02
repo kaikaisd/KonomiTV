@@ -163,11 +163,12 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 放送シーズン（3 か月）ごとのアニメの一覧から、録画したい作品を選んで自動予約ルールをまとめて作成できます。録画予約ページの「シーズンアニメ」からアクセスできます（Mirakurun バックエンド専用）。
 
 - **作品一覧**: 冬・春・夏・秋のシーズンごとに、作品の画像・紹介文・声優（CV）・放送開始日を表示
+- **画像と PV のプレビュー**: 作品画像をクリックすると拡大表示し、「PV を見る」から PV をその場で再生。PV が見つからない作品は YouTube で検索可能
 - **一括予約**: 選んだ作品ごとに、検索キーワードと放送種別（自動 / 地上波 / BS / CS / すべて）を指定して予約。予約済みの作品は別のグループに分けて表示
 - **チャンネルの自動選択**: 選んだ放送種別の中で、第 1 話が最も早く放送されるチャンネルだけを録画。番組表にまだ放送が載っていない作品は、載った時点でチャンネルを自動で決定
 - **自動アーカイブ**: シーズンが終わって番組表から番組がなくなると、ルールを自動で無効化し、「2027年冬アニメ」などのタグごとのフォルダにアーカイブ。番組表に続きの放送がある間は有効なまま残す
 
-作品情報は [Bangumi](https://bgm.tv/) から取得するため、サーバーから `api.bgm.tv` に接続できる必要があります。Bangumi アカウントは不要です。
+作品情報は [Bangumi](https://bgm.tv/) から取得するため、サーバーから `api.bgm.tv` に接続できる必要があります。PV の情報は [AniList](https://anilist.co/)（`graphql.anilist.co`）から取得し、YouTube の埋め込みプレイヤーで再生します。どちらもアカウントは不要です。
 
 ### 9. 録画ファイルの自動バックアップ
 
@@ -250,6 +251,7 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | POST | `/api/recording/conditions/archive-disabled` | 無効な自動予約ルールの一括アーカイブ |
 | GET | `/api/recording/anime-seasons/{year}/{season}` | シーズンアニメ一覧取得 |
 | GET | `/api/recording/anime-seasons/subjects/{bangumi_subject_id}/casts` | シーズンアニメの声優一覧取得 |
+| GET | `/api/recording/anime-seasons/{year}/{season}/trailers` | シーズンアニメの PV 一覧取得 |
 | POST | `/api/recording/anime-seasons/{year}/{season}/broadcasts` | シーズンアニメの最初の放送を放送種別ごとに検索 |
 | POST | `/api/recording/anime-seasons/{year}/{season}/rules` | 選択したシーズンアニメの自動予約ルールを一括作成 |
 | POST | `/api/programs/search` | 番組検索（自動予約プレビュー・EDCB/Mirakurun 共通） |
@@ -341,7 +343,7 @@ Telegram の **HTML モード**で送信されるメッセージ本文を自由�
 | `server/app/metadata/ThumbnailGenerator.py` | `save(update_fields)` によるレースコンディション修正 |
 | `server/app/metadata/RecordedScanTask.py` | 録画中視聴時の解析スキップ競合バグを修正 |
 | `server/app/routers/AnimeSeasonsRouter.py` | **[新規]** シーズンアニメ一覧・一括予約 API |
-| `server/app/utils/SeasonalAnimeClient.py` | **[新規]** Bangumi からシーズンアニメと声優の情報を取得するクライアント |
+| `server/app/utils/SeasonalAnimeClient.py` | **[新規]** Bangumi からシーズンアニメと声優、AniList から PV の情報を取得するクライアント |
 | `server/app/models/SeasonalAnimeRule.py` | **[新規]** 自動予約ルールと放送シーズンの紐付けモデル |
 | `server/app/models/ReservationConditionArchive.py` | **[新規]** 自動予約ルールのアーカイブ状態モデル |
 | `server/app/recording/TSRecordingProcessor.py` | **[新規]** ドロップの集計と、字幕・データ放送の除去 |

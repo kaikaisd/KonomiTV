@@ -47,6 +47,18 @@ export interface ISeasonalAnimeCast {
     voice_actor_names: string[];
 }
 
+/** シーズンアニメの PV の一覧 */
+export interface ISeasonalAnimeTrailers {
+    // PV が見つかった作品だけを含む
+    trailers: ISeasonalAnimeTrailer[];
+}
+
+/** シーズンアニメの PV */
+export interface ISeasonalAnimeTrailer {
+    bangumi_subject_id: number;
+    youtube_video_id: string;
+}
+
 /** シーズンアニメの、現在の番組表に載っている最初の放送の一覧 */
 export interface ISeasonalAnimeBroadcasts {
     // 放送種別ごとの最初の放送 (最も早いものから順に並び、先頭が自動選択で録画されるチャンネルになる)
@@ -124,6 +136,24 @@ class AnimeSeasons {
         }
 
         return response.data.casts;
+    }
+
+    /**
+     * 放送シーズンを指定して、アニメの PV の一覧を取得する
+     * @param year 放送年
+     * @param season 放送シーズン
+     * @returns PV が見つかった作品の一覧、取得失敗時は null
+     */
+    static async fetchTrailers(year: number, season: AnimeSeasonName): Promise<ISeasonalAnimeTrailer[] | null> {
+        const response = await APIClient.get<ISeasonalAnimeTrailers>(
+            `/recording/anime-seasons/${year}/${season}/trailers`, { timeout: 120 * 1000 });
+
+        // PV がなくても予約はできるため、エラーは通知しない (代わりに YouTube で検索するためのリンクを表示する)
+        if (response.type === 'error') {
+            return null;
+        }
+
+        return response.data.trailers;
     }
 
     /**

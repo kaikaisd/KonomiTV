@@ -151,7 +151,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `VideoStreamsRouter.py`: 録画番組のストリーミング配信関連 API
     - `ReservationsRouter.py`: 録画予約関連 API（EDCB 連携 + Mirakurun バックエンド向け CRUD）
     - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）と、無効化したルールのアーカイブ・アーカイブ解除・無効なルールの一括アーカイブ API（EDCB / Mirakurun 共通。アーカイブ状態は `ReservationConditionArchive` に保持し、ルールを有効に戻すと自動で解除される）
-    - `AnimeSeasonsRouter.py`: シーズンアニメの一覧・声優・放送種別ごとの最初の放送の取得と、選択した作品からキーワード自動予約ルールをまとめて作成する API（Mirakurun バックエンド専用）
+    - `AnimeSeasonsRouter.py`: シーズンアニメの一覧・声優・PV・放送種別ごとの最初の放送の取得と、選択した作品からキーワード自動予約ルールをまとめて作成する API（Mirakurun バックエンド専用）
     - `RecordingPresetsRouter.py`: 録画設定プリセット一覧 API
     - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API（BML 向けの汎用プロキシと、BS4K/BS8K の ARIB HTML5 データ放送向けに許可ホスト・公開 IP のみへ中継する `/arib-html5/request` を含む）
     - `CapturesRouter.py`: キャプチャ画像管理 API
@@ -218,7 +218,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `JikkyoClient.py`: ニコニコ実況・NX-Jikkyo 連携用の API クライアント実装
     - `BangumiClient.py`: 連携ユーザーの Bangumi 收藏一覧を候補プールとして、ローカルの Series・録画番組を Bangumi の条目・エピソードへ照合するクライアント実装
     - `AnimeSeason.py`: アニメの放送シーズン (3 か月) の期間とタグ (例: 2027年冬アニメ) を表すクラス
-    - `SeasonalAnimeClient.py`: Bangumi の公開 API から、放送シーズンごとのアニメの一覧と声優の情報を取得するクライアント実装（ログイン連携は不要。結果は 6 時間メモリ上にキャッシュする）
+    - `SeasonalAnimeClient.py`: Bangumi の公開 API から放送シーズンごとのアニメの一覧と声優の情報を、AniList の公開 API から PV の YouTube 動画 ID を取得するクライアント実装（ログイン連携は不要。結果は 6 時間メモリ上にキャッシュする）
     - `TwitterGraphQLAPI.py`: Twitter API 連携用にリバースエンジニアリングして開発した API クライアント実装
     - `TwitterScrapeBrowser.py`: Twitter 連携で用いるヘッドレスブラウザのセットアップや低レベル操作を隠蔽するクラス
     - `BlueskyAPI.py`: Bluesky の AT Protocol API を扱うクライアント実装

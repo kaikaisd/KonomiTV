@@ -229,6 +229,28 @@ async def SeasonalAnimesAPI(
     return await GetSeasonalAnimes(season)
 
 
+@router.get(
+    '/{year}/{season}/trailers',
+    summary = 'シーズンアニメ PV 一覧 API',
+    response_description = 'PV が見つかった作品と、YouTube の動画 ID のリスト。',
+    response_model = schemas.SeasonalAnimeTrailers,
+)
+async def SeasonalAnimeTrailersAPI(
+    season: Annotated[AnimeSeason, Depends(GetAnimeSeason)],
+):
+    """
+    指定された放送シーズン (3 か月) に始まるテレビアニメの PV の一覧を AniList から取得する。
+    """
+
+    try:
+        return schemas.SeasonalAnimeTrailers(trailers=await SeasonalAnimeClient.fetchTrailers(season))
+    except httpx.HTTPError as ex:
+        raise HTTPException(
+            status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail = 'Failed to fetch trailers from AniList',
+        ) from ex
+
+
 @router.post(
     '/{year}/{season}/broadcasts',
     summary = 'シーズンアニメ初回放送検索 API',

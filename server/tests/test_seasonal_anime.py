@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -54,7 +55,43 @@ class SeasonalAnimeClientTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         SeasonalAnimeClient._season_cache.clear()
         SeasonalAnimeClient._cast_cache.clear()
+        SeasonalAnimeClient._trailer_cache.clear()
         self.requests: list[httpx.Request] = []
+
+    async def test_fetch_trailers(self) -> None:
+        """ 作品名の表記が異なっていても照合でき、どの作品か判断できない PV は採用しない """
+
+        titles = ['星屑の図書館 第2期', '夜明けの航路！', '同名作品 第1期', '同名作品 第2期', 'PVなし', '別サイト', '不正ID']
+        media = [
+            ('星屑の図書館 Season 2', 'AAAAAAAAAAA', 'youtube'), ('夜明けの航路', 'BBBBBBBBBBB', 'youtube'),
+            ('同名作品', 'CCCCCCCCCCC', 'youtube'), ('別サイト', 'DDDDDDDDDDD', 'dailymotion'), ('不正ID', '../evil', 'youtube'),
+        ]
+
+        def Handle(request: httpx.Request) -> httpx.Response:
+            if request.url.host == 'api.bgm.tv':
+                return httpx.Response(200, json={
+                    'total': len(titles), 'data': [{'id': i, 'name': title} for i, title in enumerate(titles, 1)]})
+            # 2 ページに分かれていても、すべてのページを取得する
+            page = json.loads(request.content)['variables']['page']
+            items = [
+                {'title': {'native': title}, 'trailer': {'id': video_id, 'site': site}} for title, video_id, site in media
+            ] + [{'title': {'native': 'PVなし'}, 'trailer': None}, {'title': {'native': None}, 'trailer': None}]
+            return httpx.Response(200, json={'data': {'Page': {
+                'pageInfo': {'hasNextPage': page == 1}, 'media': items[:1] if page == 1 else items[1:]}}})
+
+        with self.patch_transport(Handle):
+            trailers = await SeasonalAnimeClient.fetchTrailers(AnimeSeason(2027, 'Winter'))
+        self.assertEqual(
+            {trailer.bangumi_subject_id: trailer.youtube_video_id for trailer in trailers},
+            {1: 'AAAAAAAAAAA', 2: 'BBBBBBBBBBB'},
+        )
+
+    async def test_fetch_trailers_failure(self) -> None:
+        """ AniList が想定外の応答を返した場合は、取得の失敗として扱う """
+
+        with self.patch_transport(lambda _: httpx.Response(200, json={'data': None})):
+            with self.assertRaises(httpx.HTTPError):
+                await SeasonalAnimeClient.fetchTrailers(AnimeSeason(2027, 'Winter'))
 
     def patch_transport(self, handler: Any) -> Any:
         """ HTTPX_CLIENT を、指定した関数が応答を返すクライアントに差し替える """
