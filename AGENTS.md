@@ -91,7 +91,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `TV/`: テレビ視聴関連ページ
     - `Videos/`: 動画関連ページ
     - `Reservations/`: 予約関連ページ（録画予約一覧・予約追加/編集ダイアログ・自動予約ルール管理。自動予約ルール一覧は有効/無効/アーカイブに分けて表示し、アーカイブ内は放送シーズンのタグごとのフォルダにまとめる。無効なルールは「1クリックアーカイブ」でまとめてアーカイブできる。各ルールから追加された録画予約を録画予約一覧と同じ表示で展開できる）
-      - `AnimeSeasons.vue`: 放送シーズン (3 か月) ごとのアニメを画像・紹介文・声優とともに一覧表示し、選択した作品の自動予約ルールをまとめて作成するページ（Mirakurun バックエンド専用）
+      - `AnimeSeasons.vue`: 放送シーズン (3 か月) ごとのアニメを画像・紹介文・声優とともに一覧表示し、選択した作品の自動予約ルールをまとめて作成するページ（予約済みの作品は別のグループに分けて無効化表示する。Mirakurun バックエンド専用）
     - `Settings/`: アプリケーション設定ページ
       - `Notification.vue`: Telegram 通知設定ページ（Bot トークン・チャット ID・テンプレート・プレビュー UI）
       - `Server.vue`: サーバー設定ページ（録画ファイルのバックアップ先の設定は、管理者アカウントでログインしている場合のみ表示する。各バックアップ先の入力欄は `components/Settings/BackupTargetSettings.vue`）
@@ -151,7 +151,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `VideoStreamsRouter.py`: 録画番組のストリーミング配信関連 API
     - `ReservationsRouter.py`: 録画予約関連 API（EDCB 連携 + Mirakurun バックエンド向け CRUD）
     - `ReservationConditionsRouter.py`: キーワード自動予約ルール CRUD API（Mirakurun バックエンド専用）と、無効化したルールのアーカイブ・アーカイブ解除・無効なルールの一括アーカイブ API（EDCB / Mirakurun 共通。アーカイブ状態は `ReservationConditionArchive` に保持し、ルールを有効に戻すと自動で解除される）
-    - `AnimeSeasonsRouter.py`: シーズンアニメの一覧・声優の取得と、選択した作品からキーワード自動予約ルールをまとめて作成する API（Mirakurun バックエンド専用）
+    - `AnimeSeasonsRouter.py`: シーズンアニメの一覧・声優・放送種別ごとの最初の放送の取得と、選択した作品からキーワード自動予約ルールをまとめて作成する API（Mirakurun バックエンド専用）
     - `RecordingPresetsRouter.py`: 録画設定プリセット一覧 API
     - `DataBroadcastingRouter.py`: データ放送のインターネット接続機能向け API（BML 向けの汎用プロキシと、BS4K/BS8K の ARIB HTML5 データ放送向けに許可ホスト・公開 IP のみへ中継する `/arib-html5/request` を含む）
     - `CapturesRouter.py`: キャプチャ画像管理 API
@@ -199,7 +199,7 @@ Windows では Windows サービス、Linux では pm2 サービスとして動�
     - `LivePSIDataArchiver.py`: 放送波から PSI/SI データを抽出・アーカイブする機能の実装
   - `recording/`: Mirakurun バックエンド専用の録画エンジン実装
     - `MirakurunRecordingTask.py`: 録画予約スケジューラー・Mirakurun ストリーム受信・TS ファイル書き込み・Telegram 通知送信を管理するバックグラウンドタスク
-    - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）。シーズンアニメ一覧から作成されたルールは、シーズンが終了して番組表に一致する番組がなくなった時点で無効化し、アーカイブする
+    - `MirakurunRuleMatchTask.py`: キーワード自動予約ルールに基づき番組 DB を定期スキャンし、マッチした番組の `MirakurunReservation` を自動生成するバックグラウンドタスク（5分ごと、14日先読み）。シーズンアニメ一覧から作成されたルールは、シーズンが終了して番組表に一致する番組がなくなった時点で無効化し、アーカイブする。録画するチャンネルが未定のルール (`SeasonalAnimeRule.is_channel_selection_pending`) は、番組表に最初の放送が載った時点で、第 1 話が最も早く放送されるチャンネルだけに絞り込む（それまで予約は生成しない）
     - `TSRecordingProcessor.py`: 録画中の MPEG-TS を 1 パケットずつ検査し、ドロップ・エラー・スクランブルを集計して EDCB 互換の `.err` ファイルに書き出すクラス（録画予約で「録画しない」とした字幕・データ放送のストリームを取り除き、PMT を書き換える処理を含む）と、`.err` ファイルの読み取り関数
   - `backup/`: 録画ファイルのバックアップ・同期の実装
     - `BackupProviders.py`: バックアップ先ごとのアップロード処理（WebDAV: Cloudflare Access のサービストークン認証・Nextcloud のチャンクアップロード・Synology DSM / Apache mod_dav 向けの Content-Range による再開可能なアップロード対応 / Folder: マウントした共有フォルダ・外付けディスクへの再開可能なコピー (コピー先のフォルダ自体は作成しない) / S3 互換ストレージ: Amazon S3・S3 Glacier・Cloudflare R2・Backblaze B2・Google Cloud Storage Archive）と、バックアップ先ごとのアップロード速度の上限 (`BandwidthLimiter`)・既存ファイルのサイズ確認 (`getRemoteFileSize()`)

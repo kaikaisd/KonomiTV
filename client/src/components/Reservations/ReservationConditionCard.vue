@@ -38,6 +38,10 @@
                         <v-chip v-if="condition.seasonal_anime !== null" color="secondary" size="small" variant="tonal">
                             {{ condition.seasonal_anime.tag }}
                         </v-chip>
+                        <v-chip v-if="condition.seasonal_anime?.is_channel_selection_pending" size="small" variant="tonal"
+                            v-ftooltip="'番組表に最初の放送が載ると、録画するチャンネルが自動で決まります'">
+                            チャンネル自動選択待ち
+                        </v-chip>
                         <v-chip v-if="condition.is_archived" size="small" variant="tonal">
                             <Icon icon="fluent:archive-16-regular" width="14px" class="mr-1" />
                             アーカイブ済み

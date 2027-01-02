@@ -2,6 +2,7 @@
     <div class="anime-card" v-intersect.once="onIntersect" :class="{
         'anime-card--selected': selected,
         'anime-card--selectable': selectable,
+        'anime-card--booked': anime.reservation_condition_id !== null,
     }" @click="selectable && emit('update:selected', !selected)">
         <div class="anime-card__thumbnail">
             <!-- 画像の配信元が参照元のサイトによって表示を拒否することがあるため、リファラーは送らない -->
@@ -15,6 +16,9 @@
                 <v-checkbox-btn v-if="selectable" class="anime-card__checkbox" color="primary" density="compact"
                     :model-value="selected" :aria-label="`${anime.title} を選択`" @click.stop
                     @update:model-value="(value) => emit('update:selected', value === true)" />
+                <!-- 予約済みの作品は、選択できないことが分かるようにチェック済みのまま無効化して表示する -->
+                <v-checkbox-btn v-else-if="anime.reservation_condition_id !== null" class="anime-card__checkbox" density="compact"
+                    disabled :model-value="true" :aria-label="`${anime.title} は予約済み`" />
             </div>
             <div class="anime-card__meta">
                 <span>{{ anime.air_date ? `${dayjs(anime.air_date).format('YYYY/MM/DD')} 放送開始` : '放送開始日未定' }}</span>
@@ -116,6 +120,14 @@ function onIntersect(isIntersecting: boolean) {
 
     &--selectable {
         cursor: pointer;
+    }
+
+    // 予約済みの作品は全体を薄く表示する (ルールへのリンクは操作できるため、薄くしない)
+    &--booked &__thumbnail,
+    &--booked &__title,
+    &--booked &__casts,
+    &--booked &__introduction {
+        opacity: 0.5;
     }
 
     &--selected {

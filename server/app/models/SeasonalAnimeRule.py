@@ -2,6 +2,7 @@
 # ref: https://stackoverflow.com/a/33533514/17124142
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, cast
 
 from tortoise import fields
@@ -39,6 +40,12 @@ class SeasonalAnimeRule(TortoiseModel):
     # 放送シーズン
     season_year = fields.IntField()
     season = cast(TortoiseField[Literal['Winter', 'Spring', 'Summer', 'Autumn']], fields.CharField(10))
+    # 作品の放送開始日 (未定の場合は None)
+    ## 録画するチャンネルを自動で決める際に、放送開始前の再放送や特番を最初の放送と誤認しないために用いる
+    air_date = cast(TortoiseField[date | None], fields.DateField(null=True))
+    # 番組表に最初の放送が載るのを待って、録画するチャンネルを自動で決めるかどうか
+    ## チャンネルが決まるか、ユーザーがルールのチャンネルを変更した時点で False になる
+    is_channel_selection_pending = fields.BooleanField(default=False)
     # シーズンの終了により自動でアーカイブした日時 (まだ自動アーカイブしていない場合は None)
     ## 自動アーカイブ後にユーザーがルールを有効に戻した場合に、再び自動でアーカイブしてしまわないために用いる
     auto_archived_at = fields.DatetimeField(null=True)
@@ -69,4 +76,5 @@ class SeasonalAnimeRule(TortoiseModel):
             year = self.season_year,
             season = self.season,
             tag = self.getSeason().tag,
+            is_channel_selection_pending = self.is_channel_selection_pending,
         )

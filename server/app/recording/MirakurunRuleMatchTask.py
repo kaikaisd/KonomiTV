@@ -1,15 +1,41 @@
 
+# Type Hints を指定できるように
+# ref: https://stackoverflow.com/a/33533514/17124142
+from __future__ import annotations
+
 import asyncio
 import json
 import re as re_module
-from datetime import datetime, timedelta
-from typing import Any
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from tortoise import connections
 
 from app import logging, schemas
 from app.constants import JST
+from app.metadata.SeriesIndexer import ParseSeriesTitle
 from app.utils import ParseDatetimeStringToJST
+
+
+# 循環インポートを避けるため、型チェック時のみインポートする
+if TYPE_CHECKING:
+    from app.models.Channel import Channel
+    from app.models.MirakurunRecordingRule import MirakurunRecordingRule
+    from app.models.SeasonalAnimeRule import SeasonalAnimeRule
+
+
+@dataclass(frozen=True)
+class FirstBroadcast:
+    """ あるチャンネルでの、作品の最初の放送を表す。 """
+
+    # 放送するチャンネル
+    channel: Channel
+    # 番組名と放送開始時刻
+    program_title: str
+    start_time: datetime
+    # 第 1 話の放送かどうか
+    is_first_episode: bool
 
 
 class MirakurunRuleMatchTask:
@@ -89,10 +115,17 @@ class MirakurunRuleMatchTask:
         """
         # 循環インポートを避けるため、ここでインポートする
         from app.models.MirakurunRecordingRule import MirakurunRecordingRule
+        from app.models.SeasonalAnimeRule import SeasonalAnimeRule
 
         rules = await MirakurunRecordingRule.all()
         if not rules:
             return
+
+        # シーズンアニメ一覧から作成されたルールのうち、録画するチャンネルがまだ決まっていないもの
+        pending_seasonal_rules = {
+            seasonal_rule.recording_rule_id: seasonal_rule
+            for seasonal_rule in await SeasonalAnimeRule.filter(is_channel_selection_pending=True).all()
+        }
 
         logging.debug(f'MirakurunRuleMatchTask: Processing {len(rules)} rule(s).')
         for rule in rules:
@@ -101,9 +134,109 @@ class MirakurunRuleMatchTask:
             if not condition.is_enabled:
                 continue
             try:
+                # 録画するチャンネルが決まる前に予約すると、同じ作品を複数のチャンネルで録画してしまう
+                # 番組表に最初の放送が載ってチャンネルが決まるまでは、予約を生成しない
+                seasonal_rule = pending_seasonal_rules.get(rule.id)
+                if seasonal_rule is not None and await cls._selectChannel(rule, seasonal_rule, condition) is False:
+                    continue
                 await cls._processRule(rule, condition)
             except Exception as ex:
                 logging.error(f'MirakurunRuleMatchTask: Failed to process rule {rule.id}.', exc_info=ex)
+
+    @classmethod
+    async def findFirstBroadcasts(
+        cls,
+        condition: schemas.ProgramSearchCondition,
+        air_date: date | None,
+    ) -> list[FirstBroadcast]:
+        """
+        番組検索条件に一致する番組から、チャンネルごとの最初の放送を取得する。
+
+        Args:
+            condition (schemas.ProgramSearchCondition): 番組検索条件
+            air_date (date | None): 作品の放送開始日 (未定の場合は None)
+
+        Returns:
+            list[FirstBroadcast]: チャンネルごとの最初の放送 (第 1 話の放送を優先し、放送の早い順に並べる)
+        """
+        # 循環インポートを避けるため、ここでインポートする
+        from app.models.Channel import Channel
+
+        channels = {channel.id: channel for channel in await Channel.filter(is_watchable=True, is_radiochannel=False)}
+        broadcasts: list[FirstBroadcast] = []
+        for prog in await cls._findMatchingPrograms(condition):
+            channel = channels.get(prog['channel_id'])
+            if channel is None:
+                continue
+            genres = json.loads(prog['genres']) if isinstance(prog['genres'], str) else prog['genres']
+            parsed_title = ParseSeriesTitle(prog['title'], genres or [], prog['description'])
+            is_first_episode = parsed_title is not None and parsed_title.episode_number == '1'
+            start_time = ParseDatetimeStringToJST(str(prog['start_time']))
+            # 放送開始日より前の番組は、前のシーズンの再放送や放送直前の特番とみなして除外する
+            ## 深夜番組では日付の数え方が異なることがあるため、1 日の余裕を持たせる
+            ## 第 1 話の場合は、登録されている放送開始日より早く始まる放送局もあるため、1 週間の余裕を持たせる
+            if air_date is not None:
+                margin = timedelta(days=7 if is_first_episode is True else 1)
+                if start_time.date() < air_date - margin:
+                    continue
+            broadcasts.append(FirstBroadcast(
+                channel = channel,
+                program_title = prog['title'],
+                start_time = start_time,
+                is_first_episode = is_first_episode,
+            ))
+
+        # 同時刻に放送される場合は、地上波 → BS → CS の順に優先し、同じ放送種別の中ではメインチャンネルを優先する
+        channel_types = ['GR', 'BS', 'CS', 'CATV', 'SKY', 'BS4K']
+        broadcasts.sort(key=lambda broadcast: (
+            not broadcast.is_first_episode,
+            broadcast.start_time,
+            channel_types.index(broadcast.channel.type),
+            broadcast.channel.is_subchannel,
+            broadcast.channel.channel_number,
+        ))
+
+        # 並べ替えた後に最初に現れたものだけを残し、1 チャンネルにつき 1 件にする
+        first_broadcasts: dict[str, FirstBroadcast] = {}
+        for broadcast in broadcasts:
+            first_broadcasts.setdefault(broadcast.channel.id, broadcast)
+        return list(first_broadcasts.values())
+
+    @classmethod
+    async def _selectChannel(
+        cls,
+        rule: MirakurunRecordingRule,
+        seasonal_rule: SeasonalAnimeRule,
+        condition: schemas.ProgramSearchCondition,
+    ) -> bool:
+        """
+        シーズンアニメ一覧から作成されたルールの録画対象を、候補のうち最初に放送されるチャンネルだけに絞り込む。
+
+        Args:
+            rule (MirakurunRecordingRule): 絞り込むルール
+            seasonal_rule (SeasonalAnimeRule): ルールに紐付くシーズンアニメの情報
+            condition (schemas.ProgramSearchCondition): ルールの番組検索条件 (決まったチャンネルを反映して書き換える)
+
+        Returns:
+            bool: チャンネルが決まった場合は True 、番組表にまだ放送が載っていない場合は False
+        """
+
+        broadcasts = await cls.findFirstBroadcasts(condition, seasonal_rule.air_date)
+        if len(broadcasts) == 0:
+            return False
+
+        channel = broadcasts[0].channel
+        condition.service_ranges = [schemas.ProgramSearchConditionService(
+            network_id = channel.network_id,
+            transport_stream_id = channel.transport_stream_id or 0,
+            service_id = channel.service_id,
+        )]
+        rule.setProgramSearchCondition(condition)
+        await rule.save()
+        seasonal_rule.is_channel_selection_pending = False
+        await seasonal_rule.save()
+        logging.info(f'MirakurunRuleMatchTask: Selected channel {channel.id} for rule {rule.id} based on its first broadcast.')
+        return True
 
     @classmethod
     async def _archiveEndedSeasonalRules(cls) -> None:

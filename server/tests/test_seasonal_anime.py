@@ -164,32 +164,40 @@ class SeasonalAnimeRuleTest(unittest.IsolatedAsyncioTestCase):
         )
         # 番組表が取得済みであることを示す、ルールとは無関係な番組
         await self.create_program('ニュース', days=5)
+        self.gr_channel = await Channel.create(
+            id='NID1-SID201', display_channel_id='gr091', network_id=1, service_id=201, transport_stream_id=1, remocon_id=9,
+            channel_number='091', type='GR', name='地上波テスト', is_subchannel=False, is_radiochannel=False, is_watchable=True,
+        )
 
     async def asyncTearDown(self) -> None:
         for patch in self.patches:
             patch.stop()
         await Tortoise.close_connections()
 
-    async def create_program(self, title: str, days: int, middle: str = '国内アニメ') -> Program:
+    async def create_program(
+        self, title: str, days: int, middle: str = '国内アニメ', channel: Channel | None = None) -> Program:
         """ 指定した日数後に始まるアニメの番組を作成する """
+
+        channel = channel or self.channel
 
         event_id = await Program.all().count() + 1
         start_time = self.now + timedelta(days=days)
         return await Program.create(
-            id=f'NID4-SID101-EID{event_id}', channel=self.channel, network_id=4, service_id=101, event_id=event_id,
+            id=f'{channel.id}-EID{event_id}', channel=channel, network_id=channel.network_id, service_id=channel.service_id, event_id=event_id,
             title=title, description='', detail={}, start_time=start_time, end_time=start_time + timedelta(minutes=30),
             duration=1800, is_free=True, genres=[{'major': 'アニメ・特撮', 'middle': middle}],
             video_type=None, video_codec=None, video_resolution=None, primary_audio_type='2/0モード(ステレオ)',
             primary_audio_language='日本語', primary_audio_sampling_rate='48kHz',
         )
 
-    async def register(self, *ids: int, season: AnimeSeason | None = None) -> schemas.SeasonalAnimes:
+    async def register(
+        self, *ids: int, season: AnimeSeason | None = None, channel_type: Any = 'Auto') -> schemas.SeasonalAnimes:
         """ 指定した作品のルールを作成する """
 
         return await AnimeSeasonsRouter.SeasonalAnimeRulesRegisterAPI(
             season = season or AnimeSeason(2099, 'Winter'),
             register_request = schemas.SeasonalAnimeRulesRegisterRequest(
-                animes = [schemas.SeasonalAnimeRuleRegisterItem(bangumi_subject_id=i, keyword=f'作品{i}') for i in ids],
+                animes = [schemas.SeasonalAnimeRuleRegisterItem(bangumi_subject_id=i, keyword=f'作品{i}', channel_type=channel_type) for i in ids],
                 record_settings = schemas.RecordSettings(),
             ),
         )
@@ -229,6 +237,97 @@ class SeasonalAnimeRuleTest(unittest.IsolatedAsyncioTestCase):
         await self.create_program('作品1 #1', days=1)
         await MirakurunRuleMatchTask._processAllRules()
         self.assertEqual(await MirakurunReservation.all().count(), 1)
+
+    async def get_recorded_channels(self) -> set[int]:
+        """ ルールを処理した後に、録画予約が生成されたチャンネルのサービス ID を取得する """
+
+        await MirakurunRuleMatchTask._processAllRules()
+        return {reservation.service_id for reservation in await MirakurunReservation.all()}
+
+    async def test_first_broadcast_channel_is_selected(self) -> None:
+        """ 複数のチャンネルで放送される場合、最初に放送されるチャンネルだけを録画する """
+
+        await self.create_program('作品1 #1', days=2, channel=self.gr_channel)
+        await self.create_program('作品1 #1', days=1)
+        await self.register(1)
+        self.assertEqual(await self.get_recorded_channels(), {101})
+        self.assertFalse((await SeasonalAnimeRule.all().get()).is_channel_selection_pending)
+        # 決まったチャンネルは、後から他のチャンネルで先に放送されても変わらない
+        await self.create_program('作品1 #2', days=0, channel=self.gr_channel)
+        self.assertEqual(await self.get_recorded_channels(), {101})
+
+    async def test_first_episode_takes_priority(self) -> None:
+        """ 途中の話数が先に放送される場合でも、第 1 話が放送されるチャンネルを選ぶ """
+
+        await self.create_program('作品1 #5', days=1)
+        await self.create_program('作品1 第1話', days=3, channel=self.gr_channel)
+        await self.register(1)
+        self.assertEqual(await self.get_recorded_channels(), {201})
+
+    async def test_channel_type(self) -> None:
+        for channel_type, expected in (('GR', {201}), ('BS', {101}), ('All', {101, 201})):
+            with self.subTest(channel_type=channel_type):
+                await MirakurunReservation.all().delete()
+                await MirakurunRecordingRule.all().delete()
+                await Program.filter(title__startswith='作品').delete()
+                await self.create_program('作品1 #1', days=1)
+                await self.create_program('作品1 #1', days=2, channel=self.gr_channel)
+                await self.register(1, channel_type=channel_type)
+                self.assertEqual(await self.get_recorded_channels(), expected)
+        # 受信できない放送種別を選んだ場合は、全チャンネルを録画するルールを作らずにエラーにする
+        with self.assertRaises(HTTPException) as context:
+            await self.register(2, channel_type='CS')
+        self.assertEqual(context.exception.status_code, 422)
+
+    async def test_channel_is_selected_when_program_appears(self) -> None:
+        """ 番組表にまだ放送が載っていない場合は、載った時点でチャンネルを決める """
+
+        await self.register(1)
+        self.assertEqual(await self.get_recorded_channels(), set())
+        self.assertTrue((await SeasonalAnimeRule.all().get()).is_channel_selection_pending)
+        await self.create_program('作品1 #1', days=6, channel=self.gr_channel)
+        self.assertEqual(await self.get_recorded_channels(), {201})
+
+    async def test_rerun_before_air_date_is_ignored(self) -> None:
+        """ 放送開始日より前の再放送は、最初の放送とみなさない """
+
+        await self.register(1)
+        await SeasonalAnimeRule.all().update(air_date=(self.now + timedelta(days=10)).date())
+        await self.create_program('作品1 #1', days=1)
+        await self.create_program('作品1 #12', days=8)
+        self.assertEqual(await self.get_recorded_channels(), set())
+        await self.create_program('作品1 #13', days=10, channel=self.gr_channel)
+        self.assertEqual(await self.get_recorded_channels(), {201})
+
+    async def test_changing_channels_cancels_selection(self) -> None:
+        """ ユーザーがチャンネルを変更した場合だけ、自動選択を取りやめる """
+
+        await self.register(1)
+        rule = await MirakurunRecordingRule.all().get()
+        condition = rule.getProgramSearchCondition()
+        condition.keyword = '変更後'
+        for service_ranges, expected in ((condition.service_ranges, True), (None, False)):
+            condition.service_ranges = service_ranges
+            await ReservationConditionsRouter.UpdateReservationConditionAPI(
+                reservation_condition_id = rule.id,
+                reserve_condition_update_request = schemas.ReservationConditionUpdateRequest(
+                    program_search_condition = condition, record_settings = schemas.RecordSettings()),
+                edcb = None,
+            )
+            self.assertEqual((await SeasonalAnimeRule.all().get()).is_channel_selection_pending, expected)
+
+    async def test_broadcasts_api(self) -> None:
+        await self.create_program('作品1 #2', days=3)
+        await self.create_program('作品1 #1', days=2)
+        await self.create_program('作品1 #1', days=1, channel=self.gr_channel)
+        result = await AnimeSeasonsRouter.SeasonalAnimeBroadcastsAPI(
+            season = AnimeSeason(2099, 'Winter'),
+            search_request = schemas.SeasonalAnimeBroadcastsSearchRequest(bangumi_subject_id=1, keyword='作品1'),
+        )
+        self.assertEqual(
+            [(item.channel_type, item.channel_name, item.program_title, item.is_first_episode) for item in result.broadcasts],
+            [('GR', '地上波テスト', '作品1 #1', True), ('BS', 'テスト', '作品1 #1', True)],
+        )
 
     async def test_ended_season_is_archived(self) -> None:
         await self.register(1)

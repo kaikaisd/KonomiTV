@@ -45,13 +45,20 @@
                         <div v-if="seasonalAnimes.is_ended" class="anime-seasons__notice">
                             このシーズンは終了しているため、作品を予約することはできません。
                         </div>
-                        <div class="anime-seasons__list">
-                            <SeasonalAnimeCard v-for="anime in filteredAnimes" :key="anime.bangumi_subject_id"
-                                :anime="anime"
-                                :selected="selectedIds.has(anime.bangumi_subject_id)"
-                                :selectable="!seasonalAnimes.is_ended && anime.reservation_condition_id === null"
-                                @update:selected="(selected) => setSelected(anime.bangumi_subject_id, selected)" />
-                        </div>
+                        <!-- まだ予約していない作品を先に表示し、予約済みの作品は別のグループに分ける -->
+                        <section v-for="group in animeGroups" :key="group.key" class="anime-seasons__group">
+                            <h3 class="anime-seasons__group-title">
+                                {{ group.title }}
+                                <span class="anime-seasons__group-count">{{ group.animes.length }} 作品</span>
+                            </h3>
+                            <div class="anime-seasons__list">
+                                <SeasonalAnimeCard v-for="anime in group.animes" :key="anime.bangumi_subject_id"
+                                    :anime="anime"
+                                    :selected="selectedIds.has(anime.bangumi_subject_id)"
+                                    :selectable="!seasonalAnimes.is_ended && anime.reservation_condition_id === null"
+                                    @update:selected="(selected) => setSelected(anime.bangumi_subject_id, selected)" />
+                            </div>
+                        </section>
                     </template>
 
                     <!-- 選択中の作品数と予約ボタン (スクロールしても常に画面の下部に表示する) -->
@@ -119,6 +126,20 @@ const filteredAnimes = computed(() => {
     const query = (searchQuery.value ?? '').trim().toLowerCase();
     return (seasonalAnimes.value?.animes ?? []).filter(anime => anime.title.toLowerCase().includes(query));
 });
+
+// 作品を予約済みかどうかで分ける (作品がないグループは表示しない)
+const animeGroups = computed(() => [
+    {
+        key: 'NotBooked',
+        title: '未予約の作品',
+        animes: filteredAnimes.value.filter(anime => anime.reservation_condition_id === null),
+    },
+    {
+        key: 'Booked',
+        title: '予約済みの作品',
+        animes: filteredAnimes.value.filter(anime => anime.reservation_condition_id !== null),
+    },
+].filter(group => group.animes.length > 0));
 
 // 絞り込みで隠れている作品も含めて、選択中のすべての作品を取得する
 const selectedAnimes = computed(() => {
@@ -245,6 +266,23 @@ watch(() => `${current.value.year}-${current.value.season}`, () => {
         align-items: center;
         padding: 60px 20px;
         text-align: center;
+    }
+
+    &__group:not(:last-child) {
+        margin-bottom: 24px;
+    }
+
+    &__group-title {
+        margin-bottom: 10px;
+        font-size: 1rem;
+        font-weight: bold;
+    }
+
+    &__group-count {
+        margin-left: 4px;
+        font-size: 0.85rem;
+        font-weight: normal;
+        color: rgb(var(--v-theme-text-darken-1));
     }
 
     &__list {
